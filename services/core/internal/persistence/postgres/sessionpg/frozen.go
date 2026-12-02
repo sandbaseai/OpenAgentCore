@@ -15,26 +15,31 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 )
 
-// ReadEnvironmentSetup opens the setup the Session froze at creation. Frozen
-// data that does not open, decode or validate is corrupt stored data, never
-// the caller's input, so it is an internal error.
-func (s *Store) ReadEnvironmentSetup(ctx context.Context, tenant, session string) (environmentconfig.Setup, error) {
-	lookup, err := ResourceLookup(tenant, session)
+// ReadEnvironmentSetup opens the setup frozen for the Environment. An ended
+// Environment is sessions.ErrNotFound.
+// Frozen data that does not open, decode or validate is corrupt stored data,
+// never the caller's input, so it is an internal error.
+func (s *Store) ReadEnvironmentSetup(ctx context.Context, tenant, environment string) (environmentconfig.Setup, error) {
+	lookup, err := ResourceLookup(tenant, environment)
 	if err != nil {
 		return environmentconfig.Setup{}, sessions.ErrNotFound
 	}
-	encrypted, err := s.units.Queries().GetEnvironmentSetup(ctx, sqlc.GetEnvironmentSetupParams{TenantID: lookup.TenantID, ID: lookup.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
+	row, err := s.units.Queries().GetEnvironmentSetup(ctx, sqlc.GetEnvironmentSetupParams{TenantID: lookup.TenantID, ID: lookup.ID})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.Ended) {
 		return environmentconfig.Setup{}, sessions.ErrNotFound
 	}
 	if err != nil {
 		return environmentconfig.Setup{}, err
 	}
 	var setup environmentconfig.Setup
-	if len(encrypted) == 0 {
+	if len(row.Contents) == 0 {
 		return setup, nil
 	}
-	plaintext, err := s.cipher.OpenEnvironmentSetup(encrypted, setupBinding(lookup.TenantID, lookup.ID))
+	binding := setupBinding(lookup.TenantID, lookup.ID)
+	if row.LegacySessionID.Valid {
+		binding.Resource, binding.OwnerID = "session", optionalID(row.LegacySessionID)
+	}
+	plaintext, err := s.cipher.OpenEnvironmentSetup(row.Contents, binding)
 	if err != nil {
 		return environmentconfig.Setup{}, fmt.Errorf("open frozen environment setup: %w", err)
 	}
@@ -44,23 +49,27 @@ func (s *Store) ReadEnvironmentSetup(ctx context.Context, tenant, session string
 	return setup, nil
 }
 
-// ReadInitialEnvironmentFile opens the initial file the Session froze at
-// position. A file that does not open or match its recorded size is corrupt
+// ReadInitialEnvironmentFile opens the initial file frozen for the
+// Environment at position. A file that does not open or match its recorded size is corrupt
 // stored data, so it is an internal error.
-func (s *Store) ReadInitialEnvironmentFile(ctx context.Context, tenant, session string, position int) (environmentconfig.InitialFileMetadata, []byte, error) {
-	lookup, err := ResourceLookup(tenant, session)
+func (s *Store) ReadInitialEnvironmentFile(ctx context.Context, tenant, environment string, position int) (environmentconfig.InitialFileMetadata, []byte, error) {
+	lookup, err := ResourceLookup(tenant, environment)
 	if err != nil {
 		return environmentconfig.InitialFileMetadata{}, nil, err
 	}
-	row, err := s.units.Queries().GetInitialEnvironmentFile(ctx, sqlc.GetInitialEnvironmentFileParams{TenantID: lookup.TenantID, SessionID: lookup.ID, Position: int32(position)})
-	if errors.Is(err, pgx.ErrNoRows) {
+	row, err := s.units.Queries().GetInitialEnvironmentFile(ctx, sqlc.GetInitialEnvironmentFileParams{TenantID: lookup.TenantID, EnvironmentID: lookup.ID, Position: int32(position)})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.Ended) {
 		return environmentconfig.InitialFileMetadata{}, nil, sessions.ErrNotFound
 	}
 	if err != nil {
 		return environmentconfig.InitialFileMetadata{}, nil, err
 	}
 	id := uuid.UUID(row.ID.Bytes).String()
-	body, err := s.cipher.OpenEnvironmentFile(row.Contents, fileBinding(lookup.TenantID, lookup.ID, id))
+	binding := fileBinding(lookup.TenantID, lookup.ID, id)
+	if row.LegacySessionID.Valid {
+		binding.Resource, binding.OwnerID = "session", optionalID(row.LegacySessionID)
+	}
+	body, err := s.cipher.OpenEnvironmentFile(row.Contents, binding)
 	if err != nil {
 		return environmentconfig.InitialFileMetadata{}, nil, fmt.Errorf("open frozen initial file: %w", err)
 	}
@@ -70,13 +79,14 @@ func (s *Store) ReadInitialEnvironmentFile(ctx context.Context, tenant, session 
 	return environmentconfig.InitialFileMetadata{ID: id, Path: row.Path, SizeBytes: &row.SizeBytes}, body, nil
 }
 
-// setupBinding binds the setup a Session froze to the tenant and Session.
-func setupBinding(tenant, session pgtype.UUID) credentialcrypto.EnvironmentSetupBinding {
-	return credentialcrypto.EnvironmentSetupBinding{TenantID: optionalID(tenant), Resource: "session", OwnerID: optionalID(session), Field: "initialization"}
+// setupBinding binds the setup frozen for an Environment to the tenant and
+// the Environment.
+func setupBinding(tenant, environment pgtype.UUID) credentialcrypto.EnvironmentSetupBinding {
+	return credentialcrypto.EnvironmentSetupBinding{TenantID: optionalID(tenant), Resource: "environment", OwnerID: optionalID(environment), Field: "initialization"}
 }
 
-// fileBinding binds an initial file a Session froze to the tenant, Session
-// and file.
-func fileBinding(tenant, session pgtype.UUID, file string) credentialcrypto.EnvironmentFileBinding {
-	return credentialcrypto.EnvironmentFileBinding{TenantID: optionalID(tenant), Resource: "session", OwnerID: optionalID(session), FileID: file}
+// fileBinding binds an initial file frozen for an Environment to the tenant,
+// the Environment and the file.
+func fileBinding(tenant, environment pgtype.UUID, file string) credentialcrypto.EnvironmentFileBinding {
+	return credentialcrypto.EnvironmentFileBinding{TenantID: optionalID(tenant), Resource: "environment", OwnerID: optionalID(environment), FileID: file}
 }

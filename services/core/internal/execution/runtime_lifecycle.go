@@ -26,18 +26,22 @@ import (
 // BackendFingerprint identifies its namespace independently of mutable sizing.
 type RuntimeProvider struct {
 	// PublishUnconfigured updates the shared observation cache after reset commit.
-	PublishUnconfigured   func(uint64)
-	Generation            uint64
-	Mode                  string
-	loadDeployment        func(context.Context) (*RuntimeProvider, error)
-	prepareDeployment     RuntimeDeploymentPreparer
-	ProviderKind          string
-	CoreURL               string
-	InstallationID        string
-	BackendFingerprint    string
-	Provider              sandbox.SandboxProvider
-	Suspension            *RuntimeSuspensionPolicy
-	Resources             sandbox.Resources
+	PublishUnconfigured func(uint64)
+	Generation          uint64
+	Mode                string
+	loadDeployment      func(context.Context) (*RuntimeProvider, error)
+	prepareDeployment   RuntimeDeploymentPreparer
+	ProviderKind        string
+	CoreURL             string
+	InstallationID      string
+	BackendFingerprint  string
+	Provider            sandbox.SandboxProvider
+	Suspension          *RuntimeSuspensionPolicy
+	Resources           sandbox.Resources
+	// Network is the deployment's egress cap and NetworkSupport its Provider's
+	// declaration; Session admission checks Environment policies against both.
+	Network               sandbox.Network
+	NetworkSupport        sandbox.NetworkSupport
 	WorkspaceRequirements *workspacefs.Requirements
 	Workspace             *workspacefs.Declaration
 }
@@ -200,7 +204,7 @@ func (r *runtimeLifecycle) createProvision(ctx context.Context, owner deployment
 	started := time.Now()
 	info, err := r.config.Provider.Create(ctx, bootstrap)
 	observeExecutionStage(ctx, "provider_create", started, err, "allocation_id", owner.ID,
-		"session_id", owner.SessionID, "environment_id", owner.EnvironmentID, "device_id", owner.DeviceID, "node_id", r.nodeID)
+		"session_id", owner.AttachedSessionID, "environment_id", owner.EnvironmentID, "device_id", owner.DeviceID, "node_id", r.nodeID)
 	logComputeStep(ctx, owner, "create", started, err)
 	return info, err
 }
@@ -235,7 +239,12 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 				}
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
-				resultErr = errors.Join(resultErr, r.deployment.ReleaseFailedPlacement(cleanup, key, expected))
+				releaseErr := r.deployment.ReleaseFailedPlacement(cleanup, key, expected)
+				// Input that arrived since the check was skipped as reserved; rescan now, not at the next tick.
+				if releaseErr == nil && errors.Is(resultErr, deployment.ErrPlacementDemandLapsed) {
+					r.freedSlot()
+				}
+				resultErr = errors.Join(resultErr, releaseErr)
 			}()
 		}
 	}
@@ -281,6 +290,16 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 		if lookupErr != nil && !errors.Is(lookupErr, deployment.ErrNotFound) {
 			return deployment.Allocation{}, lookupErr
 		}
+		// Input that expired since the placement was reserved prepares nothing. A direct deployment has no placement demand.
+		if r.config.Mode == string(sandbox.DeploymentNodes) && (errors.Is(lookupErr, deployment.ErrNotFound) || existing.State == "released") {
+			lapsed, demandErr := r.reader.PlacementDemandLapsed(ctx, deployment.AllocationKey{TenantID: tenant, EnvironmentID: environment})
+			if demandErr != nil {
+				return deployment.Allocation{}, demandErr
+			}
+			if lapsed {
+				return deployment.Allocation{}, deployment.ErrPlacementDemandLapsed
+			}
+		}
 		if errors.Is(lookupErr, deployment.ErrNotFound) {
 			workspace, err = r.workspaces.Ensure(ctx, tenant, environment, r.config.WorkspaceRequirements, spec.Resources.EnvironmentDiskMiB)
 			if err == nil && workspace == nil {
@@ -319,13 +338,25 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 	if err := r.lease.CheckOwnership(ctx); err != nil {
 		return owner, err
 	}
-	session, err := r.sessions.GetSession(ctx, tenant, environmentValue.SessionID)
+	reserved, err := r.workspaceSpecification(ctx, owner.Key(), owner.ID)
 	if err != nil {
-		return deployment.Allocation{}, err
+		return owner, err
+	}
+	egress, err := r.environmentEgress(ctx, owner, environmentValue, reserved.Network)
+	if err != nil {
+		return owner, err
+	}
+	harness := ""
+	if environmentValue.SessionOwned && environmentValue.AttachedSessionID != "" {
+		session, err := r.sessions.GetSession(ctx, tenant, environmentValue.AttachedSessionID)
+		if err != nil {
+			return owner, err
+		}
+		harness = session.Engine
 	}
 	*bootstrap = sandbox.Bootstrap{
-		Reference: runtimeReference(owner), SessionID: owner.SessionID, DeviceID: owner.DeviceID,
-		Workspace: workspace, Harness: session.Engine, CoreURL: r.config.CoreURL, Credential: token,
+		Reference: runtimeReference(owner), DeviceID: owner.DeviceID,
+		Workspace: workspace, Egress: egress, Harness: harness, CoreURL: r.config.CoreURL, Credential: token,
 		SuspendControl: sandbox.SupportsCheckpoint(r.config.Provider.ProviderOperations()),
 	}
 	return owner, nil
@@ -425,7 +456,7 @@ func (r *runtimeLifecycle) reconcile(ctx context.Context) (scanErr error) {
 		operation, stop := context.WithTimeout(ctx, 30*time.Second)
 		observeAt := time.Now()
 		err := r.observe(operation, owner)
-		observeExecutionStage(ctx, "runtime_observe", observeAt, err, "allocation_id", owner.ID, "session_id", owner.SessionID, "node_id", r.nodeID)
+		observeExecutionStage(ctx, "runtime_observe", observeAt, err, "allocation_id", owner.ID, "session_id", owner.AttachedSessionID, "node_id", r.nodeID)
 		r.recordObservation(ctx, owner, err)
 		stop()
 		if err != nil {
@@ -444,7 +475,7 @@ func (r *runtimeLifecycle) observe(ctx context.Context, owner deployment.Allocat
 	if owner.ProviderKey != r.config.InstallationID || owner.NodeID != r.nodeID {
 		return sandbox.ErrOwnership
 	}
-	if owner.SessionDeleted || owner.Expired || owner.State == "cleanup_pending" {
+	if owner.Ended || owner.Expired || owner.State == "cleanup_pending" {
 		var err error
 		owner, err = r.deployment.RequestCleanup(ctx, owner)
 		if err != nil {
@@ -468,6 +499,17 @@ func (r *runtimeLifecycle) observe(ctx context.Context, owner deployment.Allocat
 	if owner.ComputePhase != "disabled" {
 		return r.observeCompute(ctx, owner)
 	}
+	if owner.AttachedSessionID == "" && owner.State == "running" && owner.CreateSettled && r.config.Suspension == nil {
+		// Without checkpoints, an idle unattached Environment requests its
+		// compute release at the idle timeout.
+		released, err := r.deployment.ReleaseIdleUnattached(ctx, owner)
+		if err == nil {
+			return r.observe(ctx, released)
+		}
+		if !errors.Is(err, deployment.ErrNotIdle) && !errors.Is(err, deployment.ErrAllocationConflict) {
+			return err
+		}
+	}
 	provider := r.config.Provider
 	if owner.ProviderKey != r.config.InstallationID {
 		return sandbox.ErrInvalid
@@ -475,14 +517,27 @@ func (r *runtimeLifecycle) observe(ctx context.Context, owner deployment.Allocat
 	if err := r.lease.CheckOwnership(ctx); err != nil {
 		return err
 	}
+	// The start deadline bounds the wait whatever the Provider reports; the
+	// database clock decides, and a refusal leaves the allocation as is.
+	if owner.State == "creating" && time.Since(owner.CreatedAt) >= deployment.ComputeStartDeadline {
+		released, err := r.deployment.ReleaseUnstarted(ctx, owner)
+		if err == nil {
+			return r.observe(ctx, released)
+		}
+		if !errors.Is(err, deployment.ErrAllocationConflict) {
+			return err
+		}
+	}
 	info, err := provider.GetInfo(ctx, runtimeReference(owner))
-	cleanup := owner.SessionDeleted || owner.Expired || owner.State == "cleanup_pending"
-	// Resource drift disqualifies execution, not cleanup already authorized by
-	// Core. Kill independently verifies ownership before removing anything.
-	invalidCleanup := cleanup && errors.Is(err, sandbox.ErrInvalid) && !errors.Is(err, sandbox.ErrOwnership)
-	if err != nil && !errors.Is(err, sandbox.ErrNotFound) && !invalidCleanup {
+	cleanup := owner.Ended || owner.Expired || owner.State == "cleanup_pending"
+	// An unreadable or drifted Provider state disqualifies execution, not
+	// cleanup already authorized by Core: Kill independently verifies
+	// ownership before removing anything.
+	if err != nil && !errors.Is(err, sandbox.ErrNotFound) && (!cleanup || errors.Is(err, sandbox.ErrOwnership)) {
 		return err
 	}
+	// A configuration rejection still reports the Reference and settlement.
+	invalidCleanup := cleanup && errors.Is(err, sandbox.ErrInvalid)
 	running := err == nil && info.Reference == runtimeReference(owner) && info.ProviderID != "" && info.State == "running"
 	if (err == nil || invalidCleanup && info.CreateSettled) && info.Reference != runtimeReference(owner) {
 		return sandbox.ErrOwnership
@@ -496,7 +551,7 @@ func (r *runtimeLifecycle) observe(ctx context.Context, owner deployment.Allocat
 			return err
 		}
 	}
-	if owner.SessionDeleted || owner.Expired || owner.State == "cleanup_pending" {
+	if owner.Ended || owner.Expired || owner.State == "cleanup_pending" {
 		owner, err = r.deployment.RequestCleanup(ctx, owner)
 		if err != nil {
 			return err

@@ -16,12 +16,12 @@ SELECT d.provider_kind, d.mode, a.id AS allocation_id, a.node_id AS allocation_n
        p.node_id AS placement_node_id, p.deployment_generation AS placement_generation, p.released_at,
        CASE WHEN COALESCE(a.deployment_generation, p.deployment_generation, d.generation)=d.generation
             THEN d.specification ELSE g.specification END::jsonb AS specification
-FROM environments e JOIN sessions s ON s.id=e.session_id
+FROM environments e
 CROSS JOIN runtime_deployment d
 LEFT JOIN runtime_allocations a ON a.environment_id=e.id AND a.state<>'released'
 LEFT JOIN runtime_placements p ON p.environment_id=e.id
 LEFT JOIN runtime_deployment_generations g ON g.generation=COALESCE(a.deployment_generation, p.deployment_generation, d.generation)
-WHERE s.tenant_id=$1 AND e.id=$2
+WHERE e.tenant_id=$1 AND e.id=$2
 `
 
 type GetRuntimeLifecyclePlacementParams struct {
@@ -56,29 +56,21 @@ func (q *Queries) GetRuntimeLifecyclePlacement(ctx context.Context, arg GetRunti
 	return i, err
 }
 
+const isPlacementDemandLapsed = `-- name: IsPlacementDemandLapsed :one
+SELECT EXISTS (SELECT 1 FROM runtime_placement_demand WHERE id = $1 AND NOT waiting)::boolean
+`
+
+// Listed by the view but not waiting. A plain id predicate keeps an index plan under a cached generic plan, which the scan's statement could not.
+func (q *Queries) IsPlacementDemandLapsed(ctx context.Context, id pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, isPlacementDemandLapsed, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listPlacementDemand = `-- name: ListPlacementDemand :many
-WITH demand AS (
-SELECT e.id, s.tenant_id, s.engine, (latest.id IS NOT NULL OR EXISTS (SELECT 1 FROM environment_workspaces w WHERE w.environment_id=e.id))::boolean AS retained,
-       GREATEST(p.released_at, CASE WHEN latest.id IS NULL THEN s.created_at
-            ELSE LEAST((SELECT min(r.created_at) FROM environment_input_reservations r WHERE r.session_id = s.id AND r.state = 'pending' AND r.deadline > clock_timestamp()), CASE WHEN latest.compute_wake_requested THEN latest.compute_activity_at END) END)::timestamptz AS demanded_at
-FROM environments e JOIN sessions s ON s.id = e.session_id
-LEFT JOIN runtime_placements p ON p.environment_id = e.id
-LEFT JOIN LATERAL (SELECT a.id, a.state, a.compute_wake_requested, a.compute_activity_at FROM runtime_allocations a WHERE a.environment_id = e.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) latest ON true
-WHERE s.deleted_at IS NULL AND e.status NOT IN ('failed','expired')
-  AND s.configuration->'environment'->>'type' = 'openai_hosted'
-  AND (SELECT reset_clear IS NULL AND mode = 'nodes' FROM runtime_deployment)
-  AND NOT EXISTS (SELECT 1 FROM runtime_placements p WHERE p.environment_id = e.id AND p.released_at IS NULL)
-  AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id AND a.state <> 'released')
-  AND (
-    (e.initialization IN ('pending','complete') AND latest.id IS NULL)
-    OR (e.initialization = 'complete'
-      AND EXISTS (SELECT 1 FROM environment_workspaces w WHERE w.environment_id = e.id AND w.state = 'ready')
-      AND EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id AND a.state = 'released')
-      AND (latest.compute_wake_requested OR EXISTS (SELECT 1 FROM environment_input_reservations r WHERE r.session_id = s.id AND r.state = 'pending' AND r.deadline > clock_timestamp())))
-  )
-)
-SELECT id, tenant_id, engine, retained, demanded_at, COALESCE($1::timestamptz, statement_timestamp())::timestamptz AS scan_until FROM demand
-WHERE (demanded_at, id) > ($2::timestamptz, $3::uuid)
+SELECT id, tenant_id, engine, retained, demanded_at, COALESCE($1::timestamptz, statement_timestamp())::timestamptz AS scan_until FROM runtime_placement_demand
+WHERE waiting AND NOT reserved AND (demanded_at, id) > ($2::timestamptz, $3::uuid)
 AND demanded_at <= COALESCE($1::timestamptz, statement_timestamp())
 ORDER BY demanded_at, id LIMIT 32
 `
@@ -126,10 +118,11 @@ func (q *Queries) ListPlacementDemand(ctx context.Context, arg ListPlacementDema
 }
 
 const listRuntimeAllocationsForNode = `-- name: ListRuntimeAllocationsForNode :many
-SELECT a.id, a.environment_id, a.device_id, a.provider_key, a.state, a.create_settled, a.created_at, a.released_at, a.compute_phase, a.compute_revision, a.compute_state, a.compute_activity_at, a.compute_wake_requested, a.compute_retained_until, a.node_id, a.observation_error, a.compute_phase_changed_at, a.deployment_generation, e.session_id, s.tenant_id, s.deleted_at, (a.compute_phase NOT IN ('disabled', 'running') AND a.compute_retained_until IS NOT NULL AND a.compute_retained_until <= clock_timestamp())::boolean AS expired
+SELECT a.id, a.environment_id, a.device_id, a.provider_key, a.state, a.create_settled, a.created_at, a.released_at, a.compute_phase, a.compute_revision, a.compute_state, a.compute_activity_at, a.compute_wake_requested, a.compute_retained_until, a.node_id, a.observation_error, a.compute_phase_changed_at, a.deployment_generation, s.id AS attached_session_id, e.tenant_id, l.ended::boolean AS ended, (a.compute_phase NOT IN ('disabled', 'running') AND a.compute_retained_until IS NOT NULL AND a.compute_retained_until <= clock_timestamp())::boolean AS expired
 FROM runtime_allocations a
 JOIN environments e ON e.id=a.environment_id
-JOIN sessions s ON s.id=e.session_id
+JOIN environment_liveness l ON l.id=e.id
+LEFT JOIN sessions s ON s.environment_id=e.id AND s.deleted_at IS NULL
 WHERE a.node_id IS NOT DISTINCT FROM $1::uuid
   AND a.id > $2::uuid AND a.state<>'released'
 ORDER BY a.id LIMIT 32
@@ -141,11 +134,11 @@ type ListRuntimeAllocationsForNodeParams struct {
 }
 
 type ListRuntimeAllocationsForNodeRow struct {
-	RuntimeAllocation RuntimeAllocation  `json:"runtime_allocation"`
-	SessionID         pgtype.UUID        `json:"session_id"`
-	TenantID          pgtype.UUID        `json:"tenant_id"`
-	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
-	Expired           bool               `json:"expired"`
+	RuntimeAllocation RuntimeAllocation `json:"runtime_allocation"`
+	AttachedSessionID pgtype.UUID       `json:"attached_session_id"`
+	TenantID          pgtype.UUID       `json:"tenant_id"`
+	Ended             bool              `json:"ended"`
+	Expired           bool              `json:"expired"`
 }
 
 func (q *Queries) ListRuntimeAllocationsForNode(ctx context.Context, arg ListRuntimeAllocationsForNodeParams) ([]ListRuntimeAllocationsForNodeRow, error) {
@@ -176,9 +169,9 @@ func (q *Queries) ListRuntimeAllocationsForNode(ctx context.Context, arg ListRun
 			&i.RuntimeAllocation.ObservationError,
 			&i.RuntimeAllocation.ComputePhaseChangedAt,
 			&i.RuntimeAllocation.DeploymentGeneration,
-			&i.SessionID,
+			&i.AttachedSessionID,
 			&i.TenantID,
-			&i.DeletedAt,
+			&i.Ended,
 			&i.Expired,
 		); err != nil {
 			return nil, err
@@ -220,15 +213,15 @@ func (q *Queries) ListRuntimeLifecycleNodes(ctx context.Context) ([]pgtype.UUID,
 }
 
 const listUnallocatedHostedEnvironmentsForNode = `-- name: ListUnallocatedHostedEnvironmentsForNode :many
-SELECT e.id, s.tenant_id
-FROM environments e JOIN sessions s ON s.id=e.session_id
+SELECT e.id, e.tenant_id
+FROM environments e JOIN environment_liveness l ON l.id=e.id AND l.active
 LEFT JOIN runtime_placements p ON p.environment_id=e.id
 WHERE p.node_id IS NOT DISTINCT FROM $1::uuid
   AND (p.environment_id IS NOT NULL OR (SELECT mode = 'direct' FROM runtime_deployment))
   AND p.released_at IS NULL
   AND (SELECT reset_clear IS NULL FROM runtime_deployment)
-  AND e.id > $2::uuid AND s.deleted_at IS NULL AND e.status NOT IN ('failed','expired')
-  AND s.configuration->'environment'->>'type'='openai_hosted'
+  AND e.id > $2::uuid
+  AND e.configuration->>'type'='openai_hosted'
   AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id=e.id AND a.state<>'released')
 ORDER BY e.id LIMIT 32
 `

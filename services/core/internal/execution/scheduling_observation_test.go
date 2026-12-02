@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/deployment"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/runtimegateway"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 )
 
@@ -128,7 +129,7 @@ func TestSchedulingObservationExistingReadClassifications(t *testing.T) {
 			logs := captureExecutionLogs(t)
 			reader := &schedulingBindingReader{}
 			allocationCalls := 0
-			worker := &Worker{dispatcher: &Dispatcher{SessionsReader: reader, DeploymentReader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) {
+			worker := &Worker{dispatcher: &Dispatcher{Registry: runtimegateway.NewRegistry(), SessionsReader: reader, DeploymentReader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) {
 				allocationCalls++
 				return deployment.Allocation{ComputePhase: tc.phase}, tc.err
 			}}}}
@@ -183,13 +184,13 @@ func TestSchedulingObservationPendingScanDoesNotChangeThrottleOrReads(t *testing
 	captureExecutionLogs(t)
 	reader := &initializationWakeReader{committed: true}
 	allocations := 0
-	worker := &Worker{concurrency: 1, dispatcher: &Dispatcher{SessionsReader: reader, DeploymentReader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) {
+	worker := &Worker{concurrency: 1, dispatcher: &Dispatcher{Registry: runtimegateway.NewRegistry(), SessionsReader: reader, DeploymentReader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) {
 		allocations++
 		return deployment.Allocation{ComputePhase: "waking"}, nil
 	}}}}
 	schedule := workerSchedule{}
 	for _, hinted := range []bool{false, false, true, false} {
-		work, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{}, hinted)
+		work, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{}, hinted, worker.executionConcurrency())
 		if err != nil || len(work) != 0 {
 			t.Fatal(work, err)
 		}
@@ -204,7 +205,7 @@ func TestSchedulingObservationPendingScanDoesNotChangeThrottleOrReads(t *testing
 	// A full slot budget does not even evaluate this candidate. The observation
 	// must not pretend this was a measured capability or allocation wait.
 	worker = &Worker{concurrency: 1, dispatcher: worker.dispatcher}
-	_, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{"other": true}, true)
+	_, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{"other": true}, true, worker.executionConcurrency()-1)
 	if err != nil || len(worker.schedulingObservations.active) != 0 || allocations != 2 {
 		t.Fatal("full slots observed binding", err)
 	}

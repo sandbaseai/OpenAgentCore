@@ -32,7 +32,7 @@ func TestSchedulingHintScansBeforeDeadlineAndRestoresPollingDelay(t *testing.T) 
 	worker := &Worker{dispatcher: &Dispatcher{SessionsReader: reader}, concurrency: 1}
 	schedule := workerSchedule{nextEnvironmentScan: time.Now().Add(time.Hour)}
 	for _, hinted := range []bool{false, true, false} {
-		if _, err := schedule.selectWork(t.Context(), worker, nil, map[string]bool{}, hinted); err != nil {
+		if _, err := schedule.selectWork(t.Context(), worker, nil, map[string]bool{}, hinted, worker.executionConcurrency()); err != nil {
 			t.Fatal(err)
 		}
 	}

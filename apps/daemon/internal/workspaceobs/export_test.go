@@ -18,7 +18,7 @@ import (
 func TestWriterActualProducerBackpressureAndActiveEnvelope(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(map[bool]string{false: "slow_reader", true: "active_work"}[active], func(t *testing.T) {
-			binding, err := localworkspace.NewWithCapabilityDirectory(uuid.NewString(), uuid.NewString(), t.TempDir(), t.TempDir())
+			binding, err := localworkspace.NewWithCapabilityDirectory(uuid.NewString(), t.TempDir(), t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}

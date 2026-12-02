@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -65,45 +64,31 @@ type CreationRecord struct {
 type CreationTx interface {
 	InputAdmissionTx
 	InputActivityTx
+	EnvironmentCreationTx
 	// UpsertSession inserts the Session or, under the tenant and key, returns
 	// the stored one with Created false when its creator and identity match:
 	// the intent hash when the stored Session has one, else the request hash.
 	// A deleted or mismatched one is ErrIdempotencyConflict. Cursor is the
 	// Session's event sequence before anything the transaction admits.
 	UpsertSession(ctx context.Context, session NewSession) (Creation, error)
-	// LockDeployment locks and reads the sandbox deployment, serializing
-	// hosted creation with deployment changes, restore and node removal.
-	LockDeployment(ctx context.Context) (placement.Deployment, error)
-	// LockSkills locks the tenant's Skills in ID order, whatever the order of
-	// ids, and returns them by ID. A missing one is ErrNotFound.
-	LockSkills(ctx context.Context, ids []string) (map[string]skills.Skill, error)
-	// ReadSkillVersion opens and verifies a version of a locked Skill. A
-	// missing one is ErrNotFound; one that does not open or verify is an
-	// internal error.
-	ReadSkillVersion(ctx context.Context, skill string, version int64) (skills.Content, error)
+	// AttachEnvironment locks the tenant's Environment and attaches the new
+	// Session to it. A missing one, or a Session-owned one whose Session is
+	// gone, is ErrNotFound; one with a live Session, Session-owned or not, is
+	// ErrEnvironmentAttached; and a failed or expired one is
+	// ErrEnvironmentTerminal. It runs before the deployment lock.
+	AttachEnvironment(ctx context.Context, environment string) error
 	// SaveModelExecution seals the Session's model provider bundle.
 	SaveModelExecution(ctx context.Context, provider v1.ModelProviderInput) error
 	// SaveExecutionConfiguration records the frozen execution projection and,
 	// unless it is uuid.Nil, the deployment provider revision it resolved.
 	SaveExecutionConfiguration(ctx context.Context, projection v1.SessionExecutionConfiguration, revision uuid.UUID) error
-	// SaveInitialFiles copies the validated initial files, a file_id one from
-	// its locked source File, seals them under the Session and records their
-	// metadata in its configuration. A missing source is ErrNotFound and one
-	// beyond environmentconfig.MaxInitialFileBytes ErrInvalidInput.
-	SaveInitialFiles(ctx context.Context, files []environmentconfig.InitialFile) error
-	// SaveSetup seals the installed setup under the Session and records its
-	// metadata in its configuration.
-	SaveSetup(ctx context.Context, setup environmentconfig.Setup) error
-	// CreateEnvironment creates the Session's Environment, pending
-	// preparation when the Session froze a setup or initial files, and
-	// returns its ID.
-	CreateEnvironment(ctx context.Context) (string, error)
 	// FreezeComputeProfile binds the selected immutable generation while the
 	// deployment lock is held, including before an allocation exists.
 	FreezeComputeProfile(ctx context.Context, profile string, generation uint64) error
 	// CreateInputReservation reserves the batch under key until the deadline
-	// the database clock sets, marked as the Session's initial input.
-	CreateInputReservation(ctx context.Context, key string, batch json.RawMessage, initial bool) (EnvironmentInputReservation, error)
+	// the database clock sets, marked as the Session's initial input and
+	// bound to settings.
+	CreateInputReservation(ctx context.Context, key string, batch json.RawMessage, initial bool, settings TurnSettings) (EnvironmentInputReservation, error)
 	// PruneChanges bounds the Session's retained public changes.
 	PruneChanges(ctx context.Context) error
 	// AuditCreation records the create write audit, listing created.
@@ -131,6 +116,9 @@ func (s *Service) CreateSession(ctx context.Context, tenant string, input Create
 		}
 		var created []writeaudit.Resource
 		if upserted.Created {
+			// The stored row holds none of the Environment; the snapshot the
+			// caller sent is the Session's full configuration.
+			upserted.Session.Configuration = session.Configuration
 			if created, err = s.createResources(ctx, tx, upserted.Session, input, batch, encoded); err != nil {
 				return err
 			}
@@ -148,45 +136,67 @@ func (s *Service) CreateSession(ctx context.Context, tenant string, input Create
 	return result, nil
 }
 
-// createResources freezes what the new Session keeps, creates its Environment
-// and admits its initial inputs, in lock order: the hosted deployment, the
-// Skills, then the Session's own rows. It returns the resources created.
+// createResources creates the new Session's Environment, freezes what the
+// Session keeps and admits its initial inputs, in lock order: the Environment's
+// steps, then the Session's own rows. It returns the resources created.
 func (s *Service) createResources(ctx context.Context, tx CreationTx, session Session, input CreateSession, batch []Input, encoded json.RawMessage) ([]writeaudit.Resource, error) {
-	var configuration struct {
-		ComputeProfile string `json:"compute_profile"`
-		Environment    struct {
-			Type string `json:"type"`
-		} `json:"environment"`
-	}
-	if err := json.Unmarshal(session.Configuration, &configuration); err != nil {
-		return nil, err
-	}
-	hosted := configuration.Environment.Type == "openai_hosted"
-	var deployment placement.Deployment
-	if hosted {
-		if s.rules == nil {
-			return nil, errors.New("hosted Session creation requires placement rules")
-		}
-		var err error
-		if deployment, err = tx.LockDeployment(ctx); err != nil {
-			return nil, err
-		}
-		if err := s.rules.CheckAdmission(deployment, ""); err != nil {
-			return nil, err
-		}
-	}
-	if profile := configuration.ComputeProfile; profile != "" {
-		selected, ok := deployment.ComputeProfiles[profile]
-		if !hosted || deployment.Mode != string(sandbox.DeploymentDirect) || !sandbox.ValidComputeProfile(profile) || !ok || selected.Generation == 0 || selected.Generation >= deployment.Generation {
-			return nil, placement.ErrComputeProfileUnavailable
-		}
-		if err := tx.FreezeComputeProfile(ctx, profile, selected.Generation); err != nil {
-			return nil, err
-		}
-	}
-	setup, err := freezeSkills(ctx, tx, input.Initialization)
+	created := []writeaudit.Resource{{Type: writeaudit.ResourceSession, ID: session.ID}}
+	creates, err := createsEnvironment(session.Configuration)
 	if err != nil {
 		return nil, err
+	}
+	environment, retained := input.EnvironmentID, false
+	var target sandbox.DeploymentSpec
+	var deployment placement.Deployment
+	if environment != "" {
+		// Lock order is Session, Environment, deployment. Attaching starts hosted
+		// work, so it meets the same deployment state as a new Environment; the
+		// Environment's own admission already ran.
+		if err := tx.AttachEnvironment(ctx, environment); err != nil {
+			return nil, err
+		}
+		if _, err := s.admitHosted(ctx, tx); err != nil {
+			return nil, err
+		}
+	} else if creates {
+		var snapshot struct {
+			Environment struct {
+				Type string `json:"type"`
+			} `json:"environment"`
+		}
+		if err := json.Unmarshal(session.Configuration, &snapshot); err != nil {
+			return nil, err
+		}
+		_, configuration, err := SplitEnvironment(session.Configuration)
+		if err != nil {
+			return nil, err
+		}
+		hosted := snapshot.Environment.Type == "openai_hosted"
+		if environment, deployment, err = s.createEnvironment(ctx, tx, environmentPreparation{Hosted: hosted, Configuration: configuration, Initialization: input.Initialization, InitialFiles: input.InitialFiles}); err != nil {
+			return nil, err
+		}
+		created = append(created, writeaudit.Resource{Type: writeaudit.ResourceEnvironment, ID: environment, ParentID: session.ID})
+		if hosted {
+			if err := json.Unmarshal(deployment.Specification, &target); err != nil {
+				return nil, err
+			}
+			retained = true
+		}
+	}
+	var profile struct {
+		Name string `json:"compute_profile"`
+	}
+	if err := json.Unmarshal(session.Configuration, &profile); err != nil {
+		return nil, err
+	}
+	if profile.Name != "" {
+		selected, ok := deployment.ComputeProfiles[profile.Name]
+		if !retained || deployment.Mode != string(sandbox.DeploymentDirect) || !sandbox.ValidComputeProfile(profile.Name) || !ok || selected.Generation == 0 || selected.Generation >= deployment.Generation {
+			return nil, placement.ErrComputeProfileUnavailable
+		}
+		if err := tx.FreezeComputeProfile(ctx, profile.Name, selected.Generation); err != nil {
+			return nil, err
+		}
 	}
 	if input.ModelProvider != nil {
 		if err := tx.SaveModelExecution(ctx, *input.ModelProvider); err != nil {
@@ -202,39 +212,7 @@ func (s *Service) createResources(ctx context.Context, tx CreationTx, session Se
 			return nil, err
 		}
 	}
-	if len(input.InitialFiles) > 0 {
-		if environmentconfig.ValidateInitialFiles(input.InitialFiles) != nil {
-			return nil, ErrInvalidInput
-		}
-		if err := tx.SaveInitialFiles(ctx, input.InitialFiles); err != nil {
-			return nil, err
-		}
-	}
-	if !setup.Empty() {
-		if err := tx.SaveSetup(ctx, setup); err != nil {
-			return nil, err
-		}
-	}
-	created := []writeaudit.Resource{{Type: writeaudit.ResourceSession, ID: session.ID}}
-	creates, err := createsEnvironment(session.Configuration)
-	if err != nil {
-		return nil, err
-	}
-	environment := ""
-	if creates {
-		if environment, err = tx.CreateEnvironment(ctx); err != nil {
-			return nil, err
-		}
-		created = append(created, writeaudit.Resource{Type: writeaudit.ResourceEnvironment, ID: environment, ParentID: session.ID})
-	}
-	if hosted {
-		if err := s.rules.CheckPublicOrigin(deployment.Provider); err != nil {
-			return nil, err
-		}
-		var target sandbox.DeploymentSpec
-		if err := json.Unmarshal(deployment.Specification, &target); err != nil {
-			return nil, err
-		}
+	if retained {
 		if err := ValidateRetainedHistory(target.Workspace != nil, input.SupportsRetainedNativeHistory); err != nil {
 			return nil, err
 		}
@@ -247,14 +225,18 @@ func (s *Service) createResources(ctx context.Context, tx CreationTx, session Se
 	// The input key is internal, independent of the creation key and of keys
 	// callers send to the events endpoint.
 	key := uuid.NewString()
+	settings, err := TurnSettingsOf(session.Configuration)
+	if err != nil {
+		return nil, err
+	}
 	if environment != "" {
 		// Environment input waits for preparation and the leased promotion.
 		err = TrackInputActivity(ctx, tx, func(ctx context.Context) error {
-			_, err := tx.CreateInputReservation(ctx, key, encoded, true)
+			_, err := tx.CreateInputReservation(ctx, key, encoded, true, settings)
 			return err
 		})
 	} else {
-		_, err = AdmitInputs(ctx, tx, key, batch)
+		_, err = AdmitInputs(ctx, tx, key, batch, settings)
 	}
 	if err != nil {
 		return nil, err
@@ -266,7 +248,7 @@ func (s *Service) createResources(ctx context.Context, tx CreationTx, session Se
 // selects, read under the Skill locks, so the result no longer depends on any
 // Skill. The locks serialize selection with default changes and version and
 // Skill deletion.
-func freezeSkills(ctx context.Context, tx CreationTx, setup environmentconfig.Setup) (environmentconfig.Setup, error) {
+func freezeSkills(ctx context.Context, tx EnvironmentCreationTx, setup environmentconfig.Setup) (environmentconfig.Setup, error) {
 	if setup.Validate() != nil {
 		return environmentconfig.Setup{}, ErrInvalidInput
 	}
@@ -318,6 +300,9 @@ func freezeProjection(session Session, frozen v1.SessionExecutionConfiguration, 
 		!validExecutionSource(frozen.Model.Source) || !validExecutionSource(frozen.Harness.Source) {
 		return v1.SessionExecutionConfiguration{}, uuid.Nil, fmt.Errorf("%w: execution projection does not match Session configuration", ErrInvalidInput)
 	}
+	// The model is read from the Session configuration, which a Session update
+	// changes; no second copy is stored.
+	frozen.Model.Value = nil
 	recorded := uuid.Nil
 	switch frozen.ModelProvider.Source {
 	case v1.ExecutionSourceDeployment:
@@ -365,7 +350,7 @@ func prepareCreation(input CreateSession, fingerprint func(string) (string, erro
 		return NewSession{}, nil, nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	engine := strings.TrimSpace(input.Engine)
-	if !ValidEngine(engine) || !validCreationKey(input.IdempotencyKey) {
+	if !ValidEngine(engine) || ValidateIdempotencyKey(input.IdempotencyKey) != nil {
 		return NewSession{}, nil, nil, fmt.Errorf("%w: engine and idempotency key are required", ErrInvalidInput)
 	}
 	labels := input.Metadata
@@ -448,10 +433,6 @@ func prepareCreation(input CreateSession, fingerprint func(string) (string, erro
 		Key: input.IdempotencyKey, Creator: input.Creator, Engine: engine, Metadata: encodedMetadata,
 		Configuration: configuration, RequestHash: hex.EncodeToString(hash[:]), IntentHash: intent,
 	}, batch, encodedInput, nil
-}
-
-func validCreationKey(key string) bool {
-	return strings.TrimSpace(key) != "" && len(key) <= 128
 }
 
 // fingerprintedProvider replaces a bundle's key with its keyed fingerprint.
@@ -538,8 +519,8 @@ func (s *Service) FindSessionCreation(ctx context.Context, tenant, key string, r
 	if err := creator.Validate(); err != nil {
 		return Creation{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	if !validCreationKey(key) {
-		return Creation{}, ErrInvalidInput
+	if err := ValidateIdempotencyKey(key); err != nil {
+		return Creation{}, err
 	}
 	hash, err := intentHash(request, s.storage.FingerprintProviderKey)
 	if err != nil {

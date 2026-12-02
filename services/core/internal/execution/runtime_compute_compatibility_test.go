@@ -46,7 +46,7 @@ func TestRestoreUsesAllocationGenerationWorkspaceAfterDeploymentChange(t *testin
 				return deployment.LifecyclePlacement{AllocationID: owner.ID, Specification: prior}, nil
 			}}}
 
-			binding, err := r.restoreWorkspace(t.Context(), owner)
+			binding, _, err := r.restoreWorkspace(t.Context(), owner)
 			if originalExternal {
 				if !errors.Is(err, workspacefs.ErrUnavailable) {
 					t.Fatal("original external storage was bypassed", err)

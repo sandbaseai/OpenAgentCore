@@ -21,8 +21,8 @@ type Executor struct {
 	closeMu  sync.Mutex
 }
 
-func PrepareExecutor(ctx context.Context, stateRoot string, req proto.PromptRequestPayload) (agent.Executor, error) {
-	return newExecutor(ctx, req, defaultSessionConfig(stateRoot))
+func PrepareExecutor(ctx context.Context, stateRoot, runtimeRoot string, req proto.PromptRequestPayload) (agent.Executor, error) {
+	return newExecutor(ctx, req, defaultSessionConfig(stateRoot, runtimeRoot))
 }
 
 func newExecutor(ctx context.Context, req proto.PromptRequestPayload, cfg sessionConfig) (*Executor, error) {
@@ -40,7 +40,7 @@ func newExecutor(ctx context.Context, req proto.PromptRequestPayload, cfg sessio
 	return &Executor{prepared: p}, nil
 }
 
-func (e *Executor) StartTurn(ctx context.Context, runID string, input proto.MessageInput, out chan<- proto.Envelope) (agent.Turn, error) {
+func (e *Executor) StartTurn(ctx context.Context, runID string, turn proto.TurnSettings, input proto.MessageInput, out chan<- proto.Envelope) (agent.Turn, error) {
 	entered := time.Now()
 	if out == nil || strings.TrimSpace(runID) == "" || input.Validate() != nil {
 		return nil, errors.New("codex: start requires a run identity, input and output")
@@ -97,7 +97,7 @@ func (e *Executor) StartTurn(ctx context.Context, runID string, input proto.Mess
 	req := proto.PromptRequestPayload{RunID: runID, Input: input, AgentSessionID: e.prepared.resumeID, RequireExistingNativeSession: e.prepared.requireExistingNativeSession}
 	// Ownership precedes any native submission. Even an uncertain start returns the
 	// exact Turn so its caller can await settlement without replaying the input.
-	err := s.startNative(ctx, e.prepared.plan, req)
+	err := s.startNative(ctx, e.prepared.plan, turn, req)
 	if err != nil {
 		s.emitTerminal("codex: native start failed", true)
 		s.finishAfterTerminal()
@@ -173,8 +173,8 @@ func (e *Executor) Close(ctx context.Context) error {
 
 var _ agent.Executor = (*Executor)(nil)
 
-func NewExecutorFactory(stateRoot string) agent.ExecutorFactory {
+func NewExecutorFactory(stateRoot, runtimeRoot string) agent.ExecutorFactory {
 	return func(ctx context.Context, req proto.PromptRequestPayload) (agent.Executor, error) {
-		return PrepareExecutor(ctx, stateRoot, req)
+		return PrepareExecutor(ctx, stateRoot, runtimeRoot, req)
 	}
 }

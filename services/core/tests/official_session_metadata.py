@@ -51,13 +51,14 @@ def verify_session_metadata(client, other, invalid, spec, expect_error):
             expect_error(ConflictError, lambda: sessions.create(**spec, metadata=metadata, extra_headers=retry))
 
         invalid_fields = [
-            {"metadata": []}, {"metadata": "value"}, {"metadata": False},
-            {"agent": spec["agent"]}, {"environment": spec["environment"]},
-            {"tenant_id": str(uuid.uuid4())}, {"Metadata": {}},
+            ({"metadata": []}, "metadata"), ({"metadata": "value"}, "metadata"), ({"metadata": False}, "metadata"),
+            ({"agent": spec["agent"]}, "agent.instructions"), ({"environment": spec["environment"]}, "environment"),
+            ({"tenant_id": str(uuid.uuid4())}, "tenant_id"), ({"Metadata": {}}, "Metadata"),
         ]
-        for fields in invalid_fields:
+        for fields, param in invalid_fields:
             response = raw.post(url, headers=headers, json=fields)
-            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request_error"
+            assert response.json()["error"]["param"] == param, response.text
             expect_error(BadRequestError, lambda: sessions.update(first.id, extra_body=fields))
             assert sessions.retrieve(first.id) == current
         # Metadata values and limits report the official code, param and message.
@@ -110,6 +111,28 @@ def verify_session_metadata(client, other, invalid, spec, expect_error):
             expect_error(NotFoundError, lambda: sessions.update(malformed, metadata={}))
         expect_error(BadRequestError, lambda: sessions.update(first.id, extra_headers={"OpenAI-Beta": ""}))
         assert sessions.retrieve(first.id) == current
+    key, value = next(iter(current.metadata.items()))
+    assert first.id in {item.id for item in sessions.list(metadata={key: value})}
+    assert list(sessions.list(metadata={key: "no-such-value"})) == []
+    assert list(sessions.list(metadata={key: value, "absent": "x"})) == []
+    assert list(other.beta.agents.sessions.list(metadata={key: value})) == []
+    expect_error(BadRequestError, lambda: sessions.list(metadata={"k" * 65: "v"}))
+    # Codex applies model, effort, tier and review changes from the next root Turn; it cannot reset an effort.
+    agent = current.agent
+    assert agent.reasoning.effort is None and agent.service_tier == "auto"
+    assert sessions.update(first.id, agent={"model": agent.model, "reasoning": {"effort": None}, "service_tier": None}, review="none") == current
+    assert sessions.update(first.id, agent={}) == current
+    changed = sessions.update(first.id, agent={"model": "other", "reasoning": {"effort": "high"}, "service_tier": "flex"}, review="auto_review")
+    assert (changed.agent.model, changed.agent.reasoning.effort, changed.agent.service_tier, changed.review) == ("other", "high", "flex", "auto_review")
+    assert sessions.retrieve(first.id) == changed
+    expect_error(BadRequestError, lambda: sessions.update(first.id, agent={"reasoning": {"effort": None}}))
+    current = sessions.update(first.id, agent={"model": agent.model, "service_tier": None}, review="none")
+    assert (current.agent.model, current.agent.reasoning.effort, current.agent.service_tier, current.review) == (agent.model, "high", "auto", None)
+    with httpx2.Client(trust_env=False, timeout=10) as raw:
+        for tools in ([], [{"type": "tool_search"}]):
+            response = raw.post(url, headers=headers, json={"agent": {"tools": tools}})
+            assert response.status_code == 400 and response.json()["error"]["param"] == "agent.tools"
+    assert sessions.retrieve(first.id) == current
     print("Session metadata: pinned SDK and raw HTTP replacement, clearing, omission, limits, authentication, tenant isolation, unchanged configuration and creation retry identity passed.")
     return current
 

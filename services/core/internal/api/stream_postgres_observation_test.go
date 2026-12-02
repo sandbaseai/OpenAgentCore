@@ -49,7 +49,7 @@ func TestStreamTextRealPostgresTwoTurnsSameConnection(t *testing.T) {
 	observed := map[string]int64{}
 	for range 2 {
 		turn := uuid.NewString()
-		if _, err := pool.Exec(t.Context(), `INSERT INTO turns(id,session_id,status) VALUES($1,$2,'in_progress')`, turn, session); err != nil {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO turns(id,session_id,status,settings) VALUES($1,$2,'in_progress','{}')`, turn, session); err != nil {
 			t.Fatal(err)
 		}
 		ctx, attempt := textobs.Begin(t.Context(), turn, 2)

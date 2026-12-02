@@ -220,17 +220,19 @@ export interface DeploymentResources {
 }
 export const deploymentResourcesFields = ["allocations", "pending", "running"] as const;
 export interface DeploymentSpec {
+  network: Network;
   resources: SandboxResources;
   workspace?: Declaration;
 }
-export const deploymentSpecFields = ["resources", "workspace"] as const;
-export const deploymentSpecRequired = ["resources"] as const;
+export const deploymentSpecFields = ["network", "resources", "workspace"] as const;
+export const deploymentSpecRequired = ["network", "resources"] as const;
 export interface DeploymentView {
   compute_profiles?: Record<string, ComputeProfileRecord>;
   configuration?: Record<string, unknown>;
   core_url: string;
   credential_configured: boolean;
   generation: number;
+  idle_seconds: number;
   installation_id: string;
   metadata?: Record<string, unknown>;
   mode: DeploymentMode;
@@ -243,8 +245,8 @@ export interface DeploymentView {
   specification_digest?: string;
   suspension: Suspension | null;
 }
-export const deploymentViewFields = ["compute_profiles", "configuration", "core_url", "credential_configured", "generation", "installation_id", "metadata", "mode", "owner_epoch", "provider", "reset", "resources", "rollout", "specification", "specification_digest", "suspension"] as const;
-export const deploymentViewRequired = ["core_url", "credential_configured", "generation", "installation_id", "mode", "owner_epoch", "provider", "reset", "resources", "rollout", "suspension"] as const;
+export const deploymentViewFields = ["compute_profiles", "configuration", "core_url", "credential_configured", "generation", "idle_seconds", "installation_id", "metadata", "mode", "owner_epoch", "provider", "reset", "resources", "rollout", "specification", "specification_digest", "suspension"] as const;
+export const deploymentViewRequired = ["core_url", "credential_configured", "generation", "idle_seconds", "installation_id", "mode", "owner_epoch", "provider", "reset", "resources", "rollout", "suspension"] as const;
 export interface DiagnosticFailure {
   code: DiagnosticFailureCode;
   failed_at: string | null;
@@ -356,6 +358,14 @@ export interface HostHistoryPoint {
   start: string;
 }
 export const hostHistoryPointFields = ["available_disk_bytes_min", "cpu_utilization_max", "memory_used_bytes_max", "start"] as const;
+export interface InitializationStepTiming {
+  duration_ms: number;
+  index: number | null;
+  step: InitializationStepTimingStep;
+}
+export const initializationStepTimingFields = ["duration_ms", "index", "step"] as const;
+export const initializationStepTimingStepValues = ["file", "skill", "plugin", "configure", "npm", "python", "setup", "finalize"] as const;
+export type InitializationStepTimingStep = (typeof initializationStepTimingStepValues)[number];
 export interface Installation {
   address_bindings: AddressBindings;
   api_base_url: string;
@@ -448,6 +458,11 @@ export interface ModelConfigurationSupport {
   protocols: string[];
 }
 export const modelConfigurationSupportFields = ["accepts_harness_config", "accepts_max_output_tokens", "protocols"] as const;
+export interface Network {
+  domains: string[];
+  public: boolean;
+}
+export const networkFields = ["domains", "public"] as const;
 export interface Node {
   active: number;
   available_disk_bytes: number | null;
@@ -483,7 +498,7 @@ export interface NodeAllocation {
   id: string;
   initialization: string;
   node_id: string;
-  session_id: string;
+  session_id: string | null;
   state: string;
   tenant_id: string;
 }
@@ -673,7 +688,7 @@ export interface ResourceOwnerList {
   data: ResourceOwner[];
 }
 export const resourceOwnerListFields = ["data"] as const;
-export const resourceTypeValues = ["agent", "session", "environment", "environment_template", "skill", "skill_version", "file", "vault", "credential", "artifact"] as const;
+export const resourceTypeValues = ["agent", "session", "environment", "environment_template", "skill", "skill_version", "file", "vault", "credential", "artifact", "automation", "automation_invocation"] as const;
 export type ResourceType = (typeof resourceTypeValues)[number];
 export interface Rollout {
   nodes: RolloutNodes | null;
@@ -831,20 +846,22 @@ export interface SandboxDeploymentChangeInput {
   configuration?: Record<string, unknown>;
   credential?: Record<string, unknown>;
   expected_generation: number;
+  network?: Network;
   provider?: string;
   resources?: SandboxResources;
 }
-export const sandboxDeploymentChangeInputFields = ["compute_profiles", "configuration", "credential", "expected_generation", "provider", "resources"] as const;
+export const sandboxDeploymentChangeInputFields = ["compute_profiles", "configuration", "credential", "expected_generation", "network", "provider", "resources"] as const;
 export const sandboxDeploymentChangeInputRequired = ["expected_generation"] as const;
 export interface SandboxDeploymentInput {
   compute_profiles?: Record<string, SandboxComputeProfileInput>;
   configuration?: Record<string, unknown>;
   credential?: Record<string, unknown>;
   expected_generation: number;
+  network?: Network;
   provider?: string;
   resources?: SandboxResources;
 }
-export const sandboxDeploymentInputFields = ["compute_profiles", "configuration", "credential", "expected_generation", "provider", "resources"] as const;
+export const sandboxDeploymentInputFields = ["compute_profiles", "configuration", "credential", "expected_generation", "network", "provider", "resources"] as const;
 export const sandboxDeploymentInputRequired = ["expected_generation"] as const;
 export interface SandboxEnrollmentToken {
   enrollment_id: string;
@@ -910,11 +927,12 @@ export const sessionDiagnosticFailureCodeValues = ["harness_error", "model_provi
 export type SessionDiagnosticFailureCode = (typeof sessionDiagnosticFailureCodeValues)[number];
 export interface SessionDiagnostics {
   failure: SessionDiagnosticFailure | null;
+  initialization_steps: InitializationStepTiming[];
   object: "core.session_diagnostics";
   session_id: string;
   status: SessionDiagnosticsStatus;
 }
-export const sessionDiagnosticsFields = ["failure", "object", "session_id", "status"] as const;
+export const sessionDiagnosticsFields = ["failure", "initialization_steps", "object", "session_id", "status"] as const;
 export const sessionDiagnosticsStatusValues = ["idle", "in_progress", "requires_action", "failed"] as const;
 export type SessionDiagnosticsStatus = (typeof sessionDiagnosticsStatusValues)[number];
 export interface SessionExecutionConfiguration {
@@ -928,10 +946,9 @@ export interface SessionExecutionConfiguration {
 }
 export const sessionExecutionConfigurationFields = ["harness", "harness_config", "model", "model_provider", "object", "schema_version", "session_id"] as const;
 export interface Suspension {
-  idle_seconds: number;
   retention_seconds: number;
 }
-export const suspensionFields = ["idle_seconds", "retention_seconds"] as const;
+export const suspensionFields = ["retention_seconds"] as const;
 export interface TerminalTurns {
   cancelled?: number;
   completed?: number;

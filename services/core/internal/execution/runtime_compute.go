@@ -89,7 +89,7 @@ func (r *runtimeLifecycle) observeCompute(ctx context.Context, owner deployment.
 	if json.Unmarshal(owner.ComputeState, &state) != nil || state.Current.ID == "" {
 		return sandbox.ErrOwnership
 	}
-	if owner.SessionDeleted || owner.Expired || owner.State == "cleanup_pending" {
+	if owner.Ended || owner.Expired || owner.State == "cleanup_pending" {
 		return r.cleanupCompute(ctx, p, owner, state)
 	}
 	if err := r.lease.CheckOwnership(ctx); err != nil {
@@ -228,12 +228,15 @@ func (r *runtimeLifecycle) releaseLostCompute(ctx context.Context, p sandbox.San
 	if current.ID != owner.ID || current.State != owner.State || current.ComputePhase != owner.ComputePhase || current.ComputeRevision != owner.ComputeRevision {
 		return deployment.ErrAllocationConflict
 	}
-	retained, err := r.reader.RetainedNativeHistory(ctx, owner.Key())
-	if err != nil {
-		return err
-	}
-	if !retained {
-		return observed
+	// An unattached standalone Environment is never replaced: its confirmed loss expires it.
+	if owner.AttachedSessionID != "" {
+		retained, err := r.reader.RetainedNativeHistory(ctx, owner.Key())
+		if err != nil {
+			return err
+		}
+		if !retained {
+			return observed
+		}
 	}
 	if err := r.lease.CheckOwnership(ctx); err != nil {
 		return err
@@ -366,13 +369,17 @@ func (r *runtimeLifecycle) restoreCompute(ctx context.Context, p sandbox.Sandbox
 		}
 		owner, observeOnly = next, false
 	}
-	workspace, err := r.restoreWorkspace(ctx, owner)
+	workspace, network, err := r.restoreWorkspace(ctx, owner)
+	if err != nil {
+		return err
+	}
+	egress, err := r.allocationEgress(ctx, owner, network)
 	if err != nil {
 		return err
 	}
 	started := time.Now()
-	result, err := p.Resume(ctx, sandbox.ResumeRequest{Workspace: workspace, Reference: runtimeReference(owner), OperationID: state.RestoreID, Snapshot: *state.Snapshot, Target: *state.Target, ObserveOnly: observeOnly})
-	observeExecutionStage(ctx, "provider_resume", started, err, "allocation_id", owner.ID, "session_id", owner.SessionID, "environment_id", owner.EnvironmentID, "node_id", r.nodeID, "observe_only", observeOnly)
+	result, err := p.Resume(ctx, sandbox.ResumeRequest{Workspace: workspace, Reference: runtimeReference(owner), OperationID: state.RestoreID, Snapshot: *state.Snapshot, Target: *state.Target, Egress: egress, ObserveOnly: observeOnly})
+	observeExecutionStage(ctx, "provider_resume", started, err, "allocation_id", owner.ID, "session_id", owner.AttachedSessionID, "environment_id", owner.EnvironmentID, "node_id", r.nodeID, "observe_only", observeOnly)
 	logComputeStep(ctx, owner, "resume", started, err)
 	if errors.Is(err, sandbox.ErrCheckpointUnusable) {
 		// The Provider closed this attempt before native dispatch. Never restore
@@ -442,20 +449,20 @@ func (r *runtimeLifecycle) computeCapacity(ctx context.Context, key string) erro
 
 // restoreWorkspace follows the allocation's immutable generation, never the
 // current deployment's filesystem selection or sizing.
-func (r *runtimeLifecycle) restoreWorkspace(ctx context.Context, owner deployment.Allocation) (*workspacefs.Binding, error) {
+func (r *runtimeLifecycle) restoreWorkspace(ctx context.Context, owner deployment.Allocation) (*workspacefs.Binding, sandbox.Network, error) {
 	spec, err := r.workspaceSpecification(ctx, owner.Key(), owner.ID)
 	if err != nil {
-		return nil, err
+		return nil, sandbox.Network{}, err
 	}
 	if spec.Workspace == nil {
-		return nil, nil
+		return nil, spec.Network, nil
 	}
 	if r.workspaces == nil {
-		return nil, workspacefs.ErrUnavailable
+		return nil, sandbox.Network{}, workspacefs.ErrUnavailable
 	}
 	binding, err := r.workspaces.GetReady(ctx, owner.TenantID, owner.EnvironmentID, r.config.WorkspaceRequirements)
 	if err == nil && binding == nil {
-		return nil, workspacefs.ErrNotFound
+		return nil, sandbox.Network{}, workspacefs.ErrNotFound
 	}
-	return binding, err
+	return binding, spec.Network, err
 }

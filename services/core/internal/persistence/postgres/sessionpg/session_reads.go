@@ -23,7 +23,7 @@ func (s *Store) GetSession(ctx context.Context, tenantID, sessionID string) (ses
 	return session, err
 }
 
-func (s *Store) ListSessions(ctx context.Context, tenantID, cursor string, limit int, ascending bool, agentID *string) (sessions.Page, error) {
+func (s *Store) ListSessions(ctx context.Context, tenantID, cursor string, limit int, ascending bool, agentID *string, metadata map[string]string) (sessions.Page, error) {
 	tenant, err := parseID(tenantID)
 	if err != nil {
 		return sessions.Page{}, err
@@ -34,6 +34,11 @@ func (s *Store) ListSessions(ctx context.Context, tenantID, cursor string, limit
 	params := sqlc.ListSessionsParams{TenantID: tenant, PageLimit: int32(limit + 1), AfterID: pgtype.UUID{Valid: true}, Ascending: ascending}
 	if agentID != nil {
 		params.AgentID = pgtype.Text{String: *agentID, Valid: true}
+	}
+	if len(metadata) > 0 {
+		if params.Metadata, err = json.Marshal(metadata); err != nil {
+			return sessions.Page{}, err
+		}
 	}
 	var page sessions.Page
 	err = s.units.Snapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -220,6 +225,12 @@ func (s *Store) GetSessionExecutionConfiguration(ctx context.Context, tenantID, 
 	} else if err := json.Unmarshal(row.ExecutionConfiguration, &projection); err != nil {
 		return v1.SessionExecutionConfiguration{}, errors.New("invalid stored session execution configuration")
 	}
+	// The model is the Session's current one, which an update may have changed.
+	model, err := sessions.ExecutionModel(row.SessionConfiguration)
+	if err != nil {
+		return projection, err
+	}
+	projection.Model.Value = model
 	sessions.NormalizeExecutionProjection(&projection, uuid.UUID(row.ID.Bytes).String())
 	return projection, nil
 }
@@ -280,24 +291,35 @@ func loadSession(ctx context.Context, q *sqlc.Queries, tenant, id pgtype.UUID) (
 }
 
 // loadSessionActivity adds the Environment, input activity and latest Turn
-// projection of GetSession to session within the caller's snapshot.
+// projection of GetSession to session within the caller's snapshot, and
+// composes the Environment's configuration into the Session's.
 func loadSessionActivity(ctx context.Context, q *sqlc.Queries, session sessions.Session) (sessions.Session, error) {
 	id, _ := parseID(session.ID)
 	tenant, _ := parseID(session.TenantID)
 	environment, err := q.GetSessionEnvironment(ctx, sqlc.GetSessionEnvironmentParams{TenantID: tenant, ID: id})
 	if err == nil {
-		value, err := environmentFromRow(environment.Environment, environment.TenantID, environment.Configuration, environment.ExternalWorkspace, nil)
+		value, err := environmentFromRow(environment.Environment, environment.AttachedSessionID, environment.ExternalWorkspace, nil)
 		if err != nil {
+			return session, err
+		}
+		if session.Configuration, err = sessions.ComposeEnvironment(session.Configuration, value.Configuration); err != nil {
 			return session, err
 		}
 		session.Environment = &value
 		session.EnvironmentFailure = environmentFailure(environment.Environment)
+		if err := json.Unmarshal(environment.Environment.InitializationSteps, &session.EnvironmentInitializationSteps); err != nil {
+			return session, err
+		}
 		state, err := LoadEnvironmentInput(ctx, q, id)
 		if err != nil {
 			return session, err
 		}
 		session.EnvironmentInputActivity, session.PendingInput = sessions.InputActivity(state)
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		if session.Configuration, err = sessions.ComposeEnvironment(session.Configuration, nil); err != nil {
+			return session, err
+		}
+	} else {
 		return session, err
 	}
 	row, err := q.GetLatestSessionTurn(ctx, id)
@@ -329,4 +351,17 @@ func environmentFailure(row sqlc.Environment) *sessions.EnvironmentFailure {
 		failure.Detail = sessions.SanitizedProvisioningDetail(detail)
 	}
 	return failure
+}
+
+// environmentSnapshot is the Session's whole configuration snapshot: its
+// stored part with its Environment's configuration composed in.
+func environmentSnapshot(ctx context.Context, q *sqlc.Queries, tenant, session pgtype.UUID, stored []byte) (json.RawMessage, error) {
+	row, err := q.GetSessionEnvironment(ctx, sqlc.GetSessionEnvironmentParams{TenantID: tenant, ID: session})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sessions.ComposeEnvironment(stored, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sessions.ComposeEnvironment(stored, row.Environment.Configuration)
 }

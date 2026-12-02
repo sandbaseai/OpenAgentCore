@@ -221,7 +221,7 @@ func TestQASchedulerActualReadinessHintsAndPollFallback(t *testing.T) {
 	schedule := workerSchedule{}
 	scan := func(hint bool) []scheduledWork {
 		t.Helper()
-		work, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{}, hint)
+		work, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{}, hint, worker.executionConcurrency())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +264,7 @@ func TestQASchedulerActualReadinessHintsAndPollFallback(t *testing.T) {
 	provider := &reconcileObservationProvider{entered: make(chan struct{}), release: make(chan struct{})}
 	lifecycle := &runtimeLifecycle{ctx: t.Context(), gate: make(chan struct{}, 1), lease: heldLease{}, sessions: reconcileObservationSessions{}, config: RuntimeProvider{InstallationID: "installation", Provider: provider}, reader: &strictDeploymentReader{t: t,
 		lifecycleAllocations: func(context.Context, string, string) ([]deployment.Allocation, error) {
-			return []deployment.Allocation{{ID: "old-allocation", SessionID: "old-session", ProviderKey: "installation", ComputePhase: "disabled", State: "running", CreateSettled: true}}, nil
+			return []deployment.Allocation{{ID: "old-allocation", AttachedSessionID: "old-session", ProviderKey: "installation", ComputePhase: "disabled", State: "running", CreateSettled: true}}, nil
 		},
 		unallocatedEnvironments: func(context.Context, string, string) ([]deployment.UnallocatedEnvironment, error) { return nil, nil },
 	}}
@@ -301,7 +301,7 @@ func TestQASchedulerActualReadinessHintsAndPollFallback(t *testing.T) {
 	first := scope.times[6]
 	// Late/redundant hint must not duplicate an active session or overwrite time.
 	active := map[string]bool{"session": true}
-	if work, err := schedule.selectWork(t.Context(), worker, []string{"device"}, active, true); err != nil || len(work) != 0 || scope.times[6] != first {
+	if work, err := schedule.selectWork(t.Context(), worker, []string{"device"}, active, true, worker.executionConcurrency()-len(active)); err != nil || len(work) != 0 || scope.times[6] != first {
 		t.Fatal("late hint duplicated active selection")
 	}
 	worker.schedulingObservations.finish(t.Context(), scope, "completed")

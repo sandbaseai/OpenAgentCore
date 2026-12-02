@@ -17,8 +17,8 @@ func TestIdlePolicyChangesCurrentAllocationsWithoutRollout(t *testing.T) {
 	node := f.enroll(t, before, deployment.Capacity{MaxActive: 1, MaxRetained: 4})
 	f.connect(t, node.NodeID)
 	owner := runningPressureOwner(t, f, changes, installation, node.NodeID, before.Generation)
-	if before.Suspension.IdleSeconds != 300 {
-		t.Fatal(before.Suspension)
+	if before.IdleSeconds != 300 {
+		t.Fatal(before.IdleSeconds)
 	}
 	until := time.Now().Add(time.Hour)
 	if _, err := changes.SetCompute(t.Context(), owner, "quiescing", json.RawMessage(`{}`), &until); !errors.Is(err, deployment.ErrNotIdle) {
@@ -32,7 +32,7 @@ func TestIdlePolicyChangesCurrentAllocationsWithoutRollout(t *testing.T) {
 	// A longer saved value is also applied to the existing allocation.
 	for _, seconds := range []int64{86400, 30} {
 		after, err := f.service.UpdateIdleSeconds(admin(t), seconds)
-		if err != nil || after.Suspension.IdleSeconds != seconds || after.Generation != before.Generation || after.SpecificationDigest != before.SpecificationDigest || after.OwnerEpoch != before.OwnerEpoch || after.Suspension.RetentionSeconds != before.Suspension.RetentionSeconds {
+		if err != nil || after.IdleSeconds != seconds || after.Generation != before.Generation || after.SpecificationDigest != before.SpecificationDigest || after.OwnerEpoch != before.OwnerEpoch || after.Suspension.RetentionSeconds != before.Suspension.RetentionSeconds {
 			t.Fatal(after, err)
 		}
 		_, err = changes.SetCompute(t.Context(), owner, "quiescing", json.RawMessage(`{}`), &until)
@@ -53,14 +53,9 @@ func TestIdlePolicyChangesCurrentAllocationsWithoutRollout(t *testing.T) {
 	}
 }
 
-func TestIdlePolicyRejectsUnsupportedAndUnconfiguredDeployment(t *testing.T) {
+func TestIdlePolicyRejectsUnconfiguredDeployment(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.service.UpdateIdleSeconds(admin(t), 60); !errors.Is(err, deployment.ErrNotConfigured) {
-		t.Fatal(err)
-	}
-	changes, _ := f.execution(t)
-	f.initialize(t, changes, sandbox.Selection{Provider: "docker", DeploymentSpec: testSpecification("docker")})
-	if _, err := f.service.UpdateIdleSeconds(admin(t), 60); !errors.Is(err, deployment.ErrInvalidInput) {
 		t.Fatal(err)
 	}
 }
@@ -70,11 +65,11 @@ func TestIdlePolicySupportsDirectNativeSuspension(t *testing.T) {
 	f := newFixture(t)
 	changes, _ := f.execution(t)
 	_, before := f.initialize(t, changes, setupE2BSelection())
-	if before.Mode != sandbox.DeploymentDirect || before.Suspension == nil || before.Suspension.IdleSeconds != 300 {
+	if before.Mode != sandbox.DeploymentDirect || before.Suspension == nil || before.IdleSeconds != 300 {
 		t.Fatal("direct suspension policy unavailable", before)
 	}
 	after, err := f.service.UpdateIdleSeconds(admin(t), 60)
-	if err != nil || after.Suspension == nil || after.Suspension.IdleSeconds != 60 || after.Generation != before.Generation || after.SpecificationDigest != before.SpecificationDigest {
+	if err != nil || after.Suspension == nil || after.IdleSeconds != 60 || after.Generation != before.Generation || after.SpecificationDigest != before.SpecificationDigest {
 		t.Fatal("direct idle policy change rolled out or was rejected", after, err)
 	}
 }

@@ -66,7 +66,7 @@ func TestComputeProfilesPreserveDefaultSelection(t *testing.T) {
 		return s
 	}
 	before := snapshot()
-	if _, err = provider.Up(t.Context()); err != nil {
+	if _, err = provider.UpTo(t.Context(), 10); err != nil {
 		t.Fatal(err)
 	}
 	if snapshot() != before {

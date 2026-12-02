@@ -236,7 +236,7 @@ func TestAwaitingConnectionPassDropsStaleAndCoalescedWatches(t *testing.T) {
 			owner := deployment.Allocation{DeviceID: "device", NodeID: "node", ProviderKey: "provider", State: "running", CreateSettled: true, ComputePhase: "running"}
 			switch change {
 			case "deleted":
-				owner.SessionDeleted = true
+				owner.Ended = true
 			case "expired":
 				owner.Expired = true
 			case "unsettled":
@@ -423,15 +423,17 @@ func (p *blockedPendingCreates) Create(ctx context.Context, b sandbox.Bootstrap)
 
 func TestDirectPendingProvisionParallelCapacity(t *testing.T) {
 	for _, tc := range []struct {
-		name                                            string
-		maxActive, maxRetained, suspended, wantParallel int
+		name                                                        string
+		candidates, maxActive, maxRetained, suspended, wantParallel int
 	}{
-		{"eight_workers", 12, 12, 0, 8},
-		{"active_limit", 3, 12, 0, 3},
-		{"retained_limit", 3, 3, 1, 2},
+		{"eight_candidates", 8, 8, 8, 0, 8},
+		{"twelve_candidates", 12, 12, 12, 0, 8},
+		{"twenty_candidates", 20, 20, 20, 0, 8},
+		{"active_limit", 10, 3, 12, 0, 3},
+		{"retained_limit", 10, 3, 3, 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const candidates = 10
+			candidates := tc.candidates
 			provider := &blockedPendingCreates{started: make(chan string, candidates*2), release: make(chan struct{})}
 			r := pendingDirectFixture(t, provider, candidates, tc.maxActive, tc.maxRetained, tc.suspended)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

@@ -19,9 +19,11 @@ func bootstrapProfile(path string, rc *runContext) (*auth.Profile, bool, error) 
 	if err != nil {
 		return nil, false, err
 	}
-	if err = localworkspace.Bind(input.EnvironmentID, input.SessionID, input.Workspace, localworkspace.CapabilityDirectory); err != nil {
+	if err = localworkspace.Bind(input.EnvironmentID, input.Workspace, localworkspace.CapabilityDirectory); err != nil {
 		return nil, false, errors.New("connect: Runtime workspace binding unavailable")
 	}
-	rc.installedKinds = map[string]bool{input.Harness: true}
+	if input.Harness != "" {
+		rc.installedKinds = map[string]bool{input.Harness: true}
+	}
 	return &auth.Profile{ServerURL: input.CoreURL, RuntimeID: input.DeviceID, RunnerCredential: input.Credential}, input.SuspendControl, nil
 }

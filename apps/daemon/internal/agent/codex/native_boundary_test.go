@@ -169,7 +169,7 @@ func TestNativeBoundaryActualThreadResolution(t *testing.T) {
 				}
 				calls <- append(methods, method)
 			}()
-			err := s.startNative(context.Background(), SessionPlan{Model: "fixture"}, req)
+			err := s.startNative(context.Background(), SessionPlan{Model: "fixture"}, proto.TurnSettings{Model: "fixture"}, req)
 			if err != nil {
 				t.Fatal(err)
 			}

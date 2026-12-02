@@ -33,7 +33,7 @@ The response has `object: "core.metrics"`, `range`, `service`, `execution`, `dat
 | `service.revision` | The full source commit injected at build time; null for builds without one |
 | `service.started_at` | When the process initialized |
 | `service.execution_owner` | Whether this process holds the execution worker's database lease |
-| `execution.slots_in_use`, `execution.slots_total` | Active Session reservations of the execution worker, and its capacity: [`OAC_EXECUTION_CONCURRENCY`](../../docs/configuration.md#settings). Environment input, Turns and file work share the slots; native Harness subprocesses are not counted |
+| `execution.slots_in_use`, `execution.slots_total` | Execution slots in use and the execution worker's capacity: [`OAC_EXECUTION_CONCURRENCY`](../../docs/configuration.md#settings). Environment input, Turns and file work share the slots. A Turn waiting for function results holds none until it resumes, so resumed Turns can briefly take the count above the capacity. Native Harness subprocesses are not counted |
 | `execution.queued_turns`, `execution.in_progress_turns` | Root Turns in those states, including Turns of deleted Sessions. Subagent Turns and input reserved for a preparing Environment are not counted |
 | `execution.waiting_for_daemon` | Queued Turns whose Session's device is not connected |
 | `execution.oldest_queued_seconds` | Age of the oldest queued Turn, from its `created_at` |
@@ -57,12 +57,13 @@ Core resolves its own cgroup, including nested and subtree mounts, and reports t
 
 ## Background jobs
 
-`jobs` lists `scheduler`, `runtime_sampler`, `history_cleanup` and `audit_cleanup`. Each has `status` (`unknown` before its first run, `ok`, `failing`, or `stopped` when its loop is disabled or ended), `last_run_at` (when the last pass finished), `processed` and `failed`, both describing the last pass.
+`jobs` lists `scheduler`, `runtime_sampler`, `automation_delivery`, `history_cleanup` and `audit_cleanup`. Each has `status` (`unknown` before its first run, `ok`, `failing`, or `stopped` when its loop is disabled or ended), `last_run_at` (when the last pass finished), `processed` and `failed`, both describing the last pass.
 
 - The scheduler's `processed` counts the Turn and Environment work it selected in its last poll.
 - The Runtime sampler's `processed` and `failed` count the targets its last sweep observed and failed to observe.
+- The Automation delivery job's `processed` counts the occurrences it recorded and the invocations it settled in its last pass; `failed` counts storage failures and panicked deliveries. An invocation that failed for good is a settled record and does not count.
 - A cleanup job's `processed` counts the rows it removed.
-- For the scheduler and the cleanup jobs, a failed pass sets `processed` to null and `failed` to 1; `failed` never estimates lost rows or failed Turns.
+- For the scheduler, the Automation delivery job and the cleanup jobs, a failed pass sets `processed` to null and `failed` to 1; `failed` never estimates lost rows or failed Turns.
 
 ## Terminal Turn statistics
 

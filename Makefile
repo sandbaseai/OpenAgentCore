@@ -55,7 +55,7 @@ check-go: check-openapi
 check-runtime-contract:
 	go test ./internal/agentdaemon/proto/... ./services/core/internal/runtimegateway ./apps/daemon/internal/transport ./apps/daemon/internal/dispatch ./apps/daemon/internal/wireconformance -count=1
 	go test ./services/core/internal/execution -run '^TestRuntimeProtocol' -count=1
-	go test ./apps/daemon/internal/agent/... -run '^(TestSharedTextLifecycle|TestPublicHarnessContractDeclarations|TestRegistryRejectsEveryOmittedCapabilityBeforeReplacement|TestUnsupportedExtensionsHaveNoNativeEffects)$$' -count=1
+	go test ./apps/daemon/internal/agent/... -run '^(TestSharedTextLifecycle|TestPublicHarnessContractDeclarations|TestRegistryRejectsEveryOmittedCapabilityBeforeReplacement)$$' -count=1
 
 build-daemon:
 	@set -e; output="$${OAC_DEV_HOME:-$$HOME/.oac}/build/daemon"; \
@@ -142,6 +142,7 @@ check-example: example-deps
 	pnpm --filter @oac/parsar-example test
 	pnpm --filter @oac/parsar-example build
 	pnpm --filter @oac/parsar-example test:e2e
+	PYTHONDONTWRITEBYTECODE=1 python3 example/rl-eval/rl_eval_test.py
 
 check-mcode-harness:
 	node --test packages/mcode-harness/*.test.mjs
@@ -202,6 +203,7 @@ check-sandbox-provider-contract:
 .PHONY: check-docs check-ci
 check-docs:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/core-distribution-manifest.test.py BundledDocsTests
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/benchmark.test.py
 
 check-ci:
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'ci_*test.py'

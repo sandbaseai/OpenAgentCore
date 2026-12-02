@@ -13,8 +13,22 @@ CONTRACT = ROOT / 'contracts/agents-api'
 SHAPES = ROOT / 'services/core/internal/api/official_shapes.gen.go'
 CLIENT_TYPES = ROOT / 'packages/agents-client/src/generated/public-api.ts'
 CORE_CLIENT_TYPES = ROOT / 'packages/agents-client/src/generated/core-api.ts'
-# Agent configuration request bodies checked by Core's shape walker.
-REQUEST_SHAPES = ('CreateAgentParams', 'UpdateAgentParams', 'SessionAgentConfigParam')
+# Request bodies checked by Core's shape walker, with the members whose values
+# have their own Core parser and are only checked to be objects here.
+REQUEST_SHAPES = {
+    'CreateAgentParams': (), 'UpdateAgentParams': (), 'SessionAgentConfigParam': (),
+    'CreateAgentSessionParams': ('agent', 'environment'),
+    'CreateAgentEnvironmentParams': ('environment',),
+    'UpdateAgentSessionParams': (),
+    'CreateVaultParams': (), 'UpdateVaultParams': (),
+    'CreateVaultCredentialParams': (),
+    'RotateVaultCredentialParams': (),
+    'CreateEnvironmentTemplateParams': ('network',),
+    'UpdateEnvironmentTemplateParams': ('network',),
+    'CreateSessionEventsParams': (),
+    'CreateAutomationParamsPeriodic': ('target',), 'CreateAutomationParamsOnce': ('target',), 'UpdateAutomationParams': ('target',),
+    'AutomationTargetParamNewSession': ('agent', 'environment'), 'AutomationTargetParamExistingSession': (),
+}
 HTTP_METHODS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options'}
 
 
@@ -168,7 +182,7 @@ def go_types(document, bindings):
             if nullable(document, schema):
                 tags.append('extensions:"x-nullable"')
             enums = enum_values(document, schema)
-            if enums:
+            if enums and 'json.RawMessage' not in typ:
                 tags.append('enums:"' + ','.join(str(v).lower() if isinstance(v, bool) else str(v) for v in enums) + '"')
             # Swag still projects the internal APIs that reference these types.
             if 'json.RawMessage' in typ:
@@ -192,14 +206,20 @@ def go_shape(document, schema, required=False):
     kind = value.get('type')
     if isinstance(kind, list):
         kind, = set(kind) - {'null'}
-    if 'oneOf' in value:
+    if 'oneOf' in value and 'discriminator' not in value:
+        # A string or an array, such as the Session input.
+        string, array = value['oneOf']
+        if (string['type'], array['type']) != ('string', 'array'):
+            raise ValueError(f'Unsupported union: {value["oneOf"]}')
+        fields = ['kind: stringOrArrayValue', 'items: &' + go_shape(document, array['items'])]
+    elif 'oneOf' in value:
         if value['discriminator']['propertyName'] != 'type':
             raise ValueError(f'Unsupported union discriminator: {value["discriminator"]}')
         variants = {}
         for option in value['oneOf']:
             option = dereference(document, option)
             tag, = option['properties']['type']['enum']
-            variants[tag] = go_members(document, option, 'type')
+            variants[tag] = go_members(document, merge_union(document, option), 'type')
         fields = ['kind: unionValue', 'values: []string{' + ', '.join(json.dumps(tag) for tag in variants) + '}',
                   'variants: map[string][]member{\n' + ''.join(f'{json.dumps(tag)}: {members.removeprefix("[]member")},\n' for tag, members in variants.items()) + '}']
     elif 'enum' in value:
@@ -214,7 +234,7 @@ def go_shape(document, schema, required=False):
     elif kind == 'array':
         fields = ['kind: arrayValue', 'items: &' + go_shape(document, value['items'])]
     elif kind == 'integer':
-        fields = ['kind: integerValue', f'minimum: {value["minimum"]}']
+        fields = ['kind: integerValue', f'minimum: {value.get("minimum", "-1 << 63")}']
     else:
         fields = [{'string': 'kind: stringValue', 'boolean': 'kind: booleanValue'}[kind]]
     if required:
@@ -224,19 +244,46 @@ def go_shape(document, schema, required=False):
     return 'shape{' + ', '.join(fields) + '}'
 
 
-def go_members(document, schema, skip=None):
+def merge_union(document, schema):
+    """Project a variant that is itself a union, such as one selected again by "action", onto one object.
+
+    The walker selects variants by "type" only. The members of the nested variants
+    merge: a member is required when every variant requires it, and the values of a
+    member that is an enum in several variants join.
+    """
+    if 'oneOf' not in schema:
+        return schema
+    leaves = [dereference(document, leaf) for leaf in schema['oneOf']]
+    properties = {}
+    for leaf in leaves:
+        for name, value in {**schema['properties'], **leaf['properties']}.items():
+            if name in properties and properties[name] != value:
+                if 'enum' not in value or 'enum' not in properties[name]:
+                    raise ValueError(f'Cannot merge union member {name}')
+                value = {**value, 'enum': list(dict.fromkeys(properties[name]['enum'] + value['enum']))}
+            properties[name] = value
+    required = set.intersection(*(set(leaf.get('required', [])) for leaf in leaves))
+    return {'type': 'object', 'properties': properties, 'required': sorted(required, key=list(properties).index), 'additionalProperties': False}
+
+
+def go_members(document, schema, skip=None, opaque=()):
     # The walker rejects unknown members, so only closed objects project.
     if schema.get('additionalProperties') is not False:
         raise ValueError(f'Unsupported open object: {sorted(schema["properties"])}')
     required = schema.get('required', [])
-    return '[]member{\n' + ''.join(f'{{{json.dumps(name)}, {go_shape(document, value, name in required)}}},\n' for name, value in schema['properties'].items() if name != skip) + '}'
+    def member(name, value):
+        if name not in opaque:
+            return go_shape(document, value, name in required)
+        fields = ['kind: openObject'] + (['required: true'] if name in required else []) + (['nullable: true'] if nullable(document, value) else [])
+        return 'shape{' + ', '.join(fields) + '}'
+    return '[]member{\n' + ''.join(f'{{{json.dumps(name)}, {member(name, value)}}},\n' for name, value in schema['properties'].items() if name != skip) + '}'
 
 
 def request_shapes(document, owners):
     lines = ['// Code generated by scripts/generate-public-api.py; DO NOT EDIT.', 'package api', '',
              '// Pinned request shapes; x_agents_core is checked by its own parser.', 'var (']
-    for name in REQUEST_SHAPES:
-        members = go_members(document, resolve(document, '#/components/schemas/' + name))
+    for name, opaque in REQUEST_SHAPES.items():
+        members = go_members(document, resolve(document, '#/components/schemas/' + name), opaque=opaque)
         if name in owners:
             members = members[:-1] + '{"x_agents_core", shape{}},\n}'
         lines.append(f'{name[0].lower() + name[1:]} = shape{{kind: objectValue, members: {members}}}')

@@ -162,7 +162,7 @@ func TestPreparedWorkspaceRetainsConsumeResultAfterExpiredCleanup(t *testing.T) 
 				}
 				owner, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 				defer cancel()
-				err := (&Dispatcher{}).withPreparedWorkspace(owner, peer, sessions.Session{ID: "session", TenantID: "tenant"}, sessions.Environment{ID: "environment", SessionID: "session", TenantID: "tenant", Configuration: []byte(`{"type":"openai_hosted"}`)}, sessions.ExecutionDevice{EnvironmentID: "environment"}, func(context.Context, string) error {
+				err := (&Dispatcher{}).withPreparedWorkspace(owner, peer, sessions.Session{ID: "session", TenantID: "tenant"}, sessions.Environment{ID: "environment", AttachedSessionID: "session", TenantID: "tenant", Configuration: []byte(`{"type":"openai_hosted"}`)}, sessions.ExecutionDevice{EnvironmentID: "environment"}, func(context.Context, string) error {
 					time.Sleep(6 * time.Minute)
 					return consumeErr
 				})

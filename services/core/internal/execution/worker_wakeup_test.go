@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -48,7 +49,7 @@ func TestSchedulerWakeCoalescesConcurrentAdmissionsAndKeepsNextHint(t *testing.T
 func TestWorkerCancelledWithoutGatewayPreservesShutdown(t *testing.T) {
 	m := testRuntimeManager(t)
 	m.closed = true
-	worker := &Worker{runtimes: m, dispatcher: &Dispatcher{}, lease: heldLease{}, stopped: make(chan struct{}), concurrency: 1}
+	worker := &Worker{runtimes: m, dispatcher: &Dispatcher{waitingTurns: new(atomic.Int64)}, lease: heldLease{}, stopped: make(chan struct{}), concurrency: 1}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := worker.Run(ctx); !errors.Is(err, context.Canceled) {

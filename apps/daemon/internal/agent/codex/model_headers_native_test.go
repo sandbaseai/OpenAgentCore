@@ -53,10 +53,10 @@ func TestNativeModelHeadersEveryTurn(t *testing.T) {
 	for _, name := range []string{"CODEX_EXEC_SERVER_URL", "CODEX_EXEC_SERVER_NOISE_REGISTRY_URL", "CODEX_EXEC_SERVER_NOISE_ENVIRONMENT_ID", "CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN"} {
 		t.Setenv(name, "")
 	}
-	cfg := defaultSessionConfig(testStateRoot(t))
+	cfg := defaultSessionConfig(testStateRoot(t), t.TempDir())
 	cfg.codexBinary = binary
 	cfg.logger = slog.New(slog.DiscardHandler)
-	req := proto.PromptRequestPayload{AgentKind: "codex", AgentStateKey: "header-native", DisableExecutionEnvironment: true, DisableSubagents: true, FunctionTools: []proto.FunctionTool{{Name: "lookup", Description: "Fixture", Parameters: json.RawMessage(`{"type":"object","properties":{}}`)}}, AgentOptions: map[string]any{"model": "gpt-5.5", "model_provider": map[string]any{"protocol": "responses", "base_url": server.URL + "/v1", "api_key": "fixture", "headers": map[string]string{"X-Sandbase-Benefit": "daily-free", "X-Literal": "${unchanged}:value"}}}}
+	req := proto.PromptRequestPayload{AgentKind: "codex", AgentStateKey: "header-native", DisableExecutionEnvironment: true, DisableSubagents: true, FunctionTools: []proto.FunctionTool{{Name: "lookup", Description: "Fixture", Parameters: json.RawMessage(`{"type":"object","properties":{}}`)}}, Turn: proto.TurnSettings{Model: "gpt-5.5"}, AgentOptions: map[string]any{"model_provider": map[string]any{"protocol": "responses", "base_url": server.URL + "/v1", "api_key": "fixture", "headers": map[string]string{"X-Sandbase-Benefit": "daily-free", "X-Literal": "${unchanged}:value"}}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	e, err := newExecutor(ctx, req, cfg)
@@ -66,7 +66,7 @@ func TestNativeModelHeadersEveryTurn(t *testing.T) {
 	defer func() { _ = e.Close(context.Background()) }()
 	for i := 0; i < 3; i++ {
 		output := make(chan proto.Envelope, 256)
-		turn, err := e.StartTurn(ctx, fmt.Sprintf("turn-%d", i), proto.TextInput("Reply HEADER-OK."), output)
+		turn, err := e.StartTurn(ctx, fmt.Sprintf("turn-%d", i), req.Turn, proto.TextInput("Reply HEADER-OK."), output)
 		if err != nil {
 			t.Fatal(err)
 		}

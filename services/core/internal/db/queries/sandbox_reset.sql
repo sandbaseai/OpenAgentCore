@@ -32,16 +32,19 @@ WHERE singleton = true;
 SELECT (
     EXISTS (SELECT 1 FROM turns t WHERE t.session_id = sqlc.arg(session_id) AND status IN ('in_progress', 'waiting'))
     OR EXISTS (SELECT 1 FROM subagent_turns t WHERE t.session_id = sqlc.arg(session_id) AND status IN ('in_progress', 'waiting'))
-    OR EXISTS (SELECT 1 FROM environment_file_writes f JOIN environments e ON e.id = f.environment_id
-        WHERE e.session_id = sqlc.arg(session_id) AND f.state = 'pending')
+    OR EXISTS (SELECT 1 FROM environment_file_writes f JOIN sessions s ON s.environment_id = f.environment_id
+        WHERE s.id = sqlc.arg(session_id) AND f.state = 'pending')
 )::boolean;
 
--- name: ListSandboxResetSessions :many
-SELECT s.id, s.tenant_id
-FROM sessions s JOIN environments e ON e.session_id = s.id
-WHERE s.deleted_at IS NULL AND s.configuration->'environment'->>'type' = 'openai_hosted'
-    AND e.status NOT IN ('failed', 'expired')
-    AND s.id > sqlc.arg(after_id)::uuid
+-- name: ListSandboxResetCandidates :many
+-- Each hosted Environment that holds reset resources, with its live Session:
+-- the reset archives the Session, or expires an unattached standalone one.
+SELECT e.id, e.tenant_id, s.id AS session_id
+FROM environments e
+JOIN environment_liveness l ON l.id = e.id AND l.active
+LEFT JOIN sessions s ON s.environment_id = e.id AND s.deleted_at IS NULL
+WHERE e.configuration->>'type' = 'openai_hosted'
+    AND e.id > sqlc.arg(after_id)::uuid
     AND (EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id AND a.state NOT IN ('released', 'cleanup_pending'))
         OR (e.status = 'pending' AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id))
         OR EXISTS (SELECT 1 FROM runtime_placements p WHERE p.environment_id = e.id AND p.released_at IS NULL)
@@ -51,7 +54,7 @@ WHERE s.deleted_at IS NULL AND s.configuration->'environment'->>'type' = 'openai
         OR EXISTS (SELECT 1 FROM subagent_turns t WHERE t.session_id = s.id AND t.status IN ('in_progress', 'waiting'))
         OR EXISTS (SELECT 1 FROM environment_file_writes f WHERE f.environment_id = e.id AND f.state = 'pending')
     ))
-ORDER BY s.id LIMIT 32;
+ORDER BY e.id LIMIT 32;
 
 -- name: GetSandboxResetProject :one
 SELECT id FROM projects WHERE tenant_id = $1;
@@ -61,19 +64,20 @@ WITH deployment AS MATERIALIZED (SELECT * FROM runtime_deployment WHERE singleto
 observed AS MATERIALIZED (SELECT clock_timestamp() AS as_of),
 held AS (
     SELECT a.deployment_generation, a.node_id, s.id AS session_id, e.id AS environment_id, false AS pending,
-        (a.state = 'cleanup_pending' OR s.deleted_at IS NOT NULL OR e.status IN ('failed', 'expired')
+        (a.state = 'cleanup_pending' OR NOT l.active
          OR (a.compute_phase NOT IN ('disabled', 'running') AND a.compute_retained_until IS NOT NULL
             AND a.compute_retained_until <= observed.as_of)) AS cleanup
     FROM runtime_allocations a JOIN environments e ON e.id = a.environment_id
-    JOIN sessions s ON s.id = e.session_id CROSS JOIN observed
+    JOIN environment_liveness l ON l.id = e.id
+    LEFT JOIN sessions s ON s.environment_id = e.id AND s.deleted_at IS NULL CROSS JOIN observed
     WHERE a.state <> 'released'
     UNION ALL
     SELECT p.deployment_generation, p.node_id, s.id, e.id, true, false
-    FROM environments e JOIN sessions s ON s.id = e.session_id
+    FROM environments e JOIN environment_liveness l ON l.id = e.id AND l.active
+    LEFT JOIN sessions s ON s.environment_id = e.id AND s.deleted_at IS NULL
     LEFT JOIN runtime_placements p ON p.environment_id = e.id AND p.released_at IS NULL
-    WHERE s.deleted_at IS NULL AND e.status NOT IN ('failed','expired')
-        AND ((e.status = 'pending' AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id)) OR p.environment_id IS NOT NULL)
-        AND s.configuration->'environment'->>'type' = 'openai_hosted'
+    WHERE ((e.status = 'pending' AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id)) OR p.environment_id IS NOT NULL)
+        AND e.configuration->>'type' = 'openai_hosted'
         AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id AND a.state <> 'released')
     UNION ALL
     SELECT r.deployment_generation, NULL::uuid, r.session_id, r.environment_id, true, false

@@ -1,7 +1,7 @@
 ---
 title: "Vault 与 Credential"
 source: contracts/agents-api/vaults.md
-source_hash: b27509949dca26f064cda765ea97229e3325dee3ff650b17fa332a756409cf34
+source_hash: 675f69ae97615840a79350e16320f90702cdeb72826288945804cf0825c83b92
 ---
 
 Vault 是项目所有的 Credential 容器。Credential 保存一个 HTTPS MCP server 的秘密：`static_bearer` token 或 `mcp_oauth` grant。Session 在 `vault_ids` 中关联 Vault；Core 在创建 Session 时为每个 HTTP MCP server 选择一个 Credential，只在分派工作时将解密 token 交给 Runtime。秘密只能写入：任何读取都不返回 token、refresh token、client secret 或密文。
@@ -46,38 +46,39 @@ MCP tool 可以通过 `credential_id` 指定 Credential；未指定时，Core �
 | --- | --- | --- |
 | 创建 Vault | `POST /vaults` | 201 Vault |
 | 查询 Vault | `GET /vaults/{vault_id}` | Vault |
+| 更新 Vault | `POST /vaults/{vault_id}` | Vault |
 | 列出 Vault | `GET /vaults` | Vault 列表 |
 | 删除 Vault | `DELETE /vaults/{vault_id}` | `{id, object: "vault.deleted", deleted: true}` |
 | 创建 Credential | `POST /vaults/{vault_id}/credentials` | 201 Credential |
 | 查询 Credential | `GET /vaults/{vault_id}/credentials/{credential_id}` | Credential |
 | 列出 Credential | `GET /vaults/{vault_id}/credentials` | Credential 列表 |
-| 替换秘密 | `POST /vaults/{vault_id}/credentials/{credential_id}` | Credential |
+| 更新 Credential | `POST /vaults/{vault_id}/credentials/{credential_id}` | Credential |
 | 删除 Credential | `DELETE /vaults/{vault_id}/credentials/{credential_id}` | `{id, object: "vault.credential.deleted", deleted: true}` |
 
-格式错误、缺失或其他项目的 ID 返回 404 `not_found_error`；通过非所属 Vault 访问 Credential 也一样。两个列表按创建时间、再按 ID 排序，按 `status`（`active`、`archived` 或二者）筛选；[列表规则](wire-semantics.md#lists)说明分页和筛选细节。Core 私有保存 status，默认 `active`，没有归档 Vault 或 Credential 的操作。Credential 的 status 独立于 Vault。
+格式错误、缺失或其他项目的 ID 返回 404 `not_found_error`；通过非所属 Vault 访问 Credential 也一样。两个列表按创建时间、再按 ID 排序，按 `status`（`active`、`archived` 或二者）和 `metadata[key]=value` 筛选；[列表规则](wire-semantics.md#lists)说明分页和筛选细节。Core 私有保存 status，默认 `active`，没有归档 Vault 或 Credential 的操作。Credential 的 status 独立于 Vault。
 
 ## Vault {#vaults}
 
 | 字段 | 规则 |
 | --- | --- |
-| `name` | 可选；省略保持 `null`，显式 `null` 被拒绝。字符串去除首尾空白后必须为 1–256 UTF-8 字节 |
+| `name` | 可选；省略保持 `null`，显式 `null` 被拒绝。字符串去除首尾空白后必须为 1–256 UTF-8 字节（param 为 `name`） |
 | `metadata` | 省略或 `null` 转为 `{}`。值必须为字符串；其他类型返回 400 `invalid_request_error`，param 为 `metadata.<key>`。编码后对象上限 64 KiB，无键值对数量或长度限制 |
 
-Vault 读取包含 `id`、`object: "vault"`、`created_at`、`name` 和 `metadata`。没有更新路由。
+Vault 读取包含 `id`、`object: "vault"`、`created_at`、`name` 和 `metadata`。更新接受可选的 `name` 和 `metadata`。name 的校验与创建相同，显式 `null` 会将其清除。`metadata` 遵循官方更新限制：最多 16 个键值对，键最长 64 个字符，值最长 512 个字符；对象（包括 `{}`）会替换所有键值对，省略 `metadata` 则保持不变。
 
 删除 Vault 在一个事务内移除 Vault 及所有 Credential，无论它们的 status。无需 storage key，不向服务方发送请求。对 Session 的影响见[删除](#deletion)。
 
 ## Credential {#credentials}
 
-创建需要 `name`（去除首尾空白后 1–256 UTF-8 字节）和 `auth` 对象，`type` 为 `static_bearer` 或 `mcp_oauth`。`mcp_server_url` 必须是无 userinfo、无 fragment 的绝对 HTTPS URL；Core 逐字节保留，包括 query，不执行 DNS 或 HTTP 请求。
+创建需要 `name`（去除首尾空白后 1–256 UTF-8 字节）和 `auth` 对象，`type` 为 `static_bearer` 或 `mcp_oauth`，并可带 `metadata`。Credential 的 `metadata` 遵循官方限制：最多 16 个键值对、键最长 64 个字符、值最长 512 个字符，非字符串值返回与 Session 相同的错误。固定版本中的 `environment_variable` 类型会被拒绝（[不支持的字段](wire-semantics.md#unsupported-fields)）：Core 只通过 MCP 服务器的 `credential_id` 注入 Credential，从不注入进程环境。`mcp_server_url` 必须是无 userinfo、无 fragment 的绝对 HTTPS URL；Core 逐字节保留，包括 query，不执行 DNS 或 HTTP 请求。字段错误以该字段作为 param，例如 `auth.type`、`auth.access_token` 或 `auth.mcp_server_url`；未知成员或缺失成员使用官方的 `Unknown parameter` 或 `Missing required parameter` 消息（[请求验证](wire-semantics.md#configuration-validation)）。
 
-Credential 读取包含 `id`、`vault_id`、`name`、`object: "vault.credential"`、`created_at`、`updated_at` 和 `auth`。`auth` 包含 `type`、`mcp_server_url`；OAuth Credential 还包含 `expires_at` 和 `refresh`，后者包含 `client_id`、`token_endpoint`、`token_endpoint_auth.type`、`resource` 和 `scope`。读取和列表无需 storage key。
+Credential 读取包含 `id`、`vault_id`、`name`、`object: "vault.credential"`、`created_at`、`updated_at`、`metadata` 和 `auth`。`auth` 包含 `type`、`mcp_server_url`；OAuth Credential 还包含 `expires_at` 和 `refresh`，后者包含 `client_id`、`token_endpoint`、`token_endpoint_auth.type`、`resource` 和 `scope`。读取和列表无需 storage key。
 
 ### 静态 bearer {#static-bearer}
 
 `auth` 为 `{type: "static_bearer", mcp_server_url, token}`。`token` 必需且非空。Core 将它作为不透明字节保存，不去除空白。执行时 token 必须符合 RFC 6750 `b64token`；Session 选择了含空白等其他字符的存储 token 时，分派失败。
 
-通过 `POST /vaults/{vault_id}/credentials/{credential_id}` 替换 token，请求必须正好为 `{"auth": {"type": "static_bearer", "token": "…"}}`。token 缺失、null、空值或任何其他字段均被拒绝。仅 token 和 `updated_at` 改变；ID、Vault、name、type、`mcp_server_url`、`created_at` 和所有 Session 绑定保留。替换失败保留旧 token。
+通过 `POST /vaults/{vault_id}/credentials/{credential_id}` 替换 token，请求为 `{"auth": {"type": "static_bearer", "token": "…"}}`；同一请求可带 `metadata`，它会替换所有键值对（`{}` 对象会将其清除），只含 `metadata` 的请求只修改元数据。既不含 `auth` 也不含 `metadata` 的请求返回 400，这是官方 `minProperties` 的要求。token 缺失、null、空值或 `auth` 中的任何其他字段均被拒绝。仅 token、`metadata` 和 `updated_at` 改变；ID、Vault、name、type、`mcp_server_url`、`created_at` 和所有 Session 绑定保留。替换失败保留旧 token。
 
 ### OAuth {#oauth}
 
@@ -147,4 +148,4 @@ key 文件不可读或格式错误会使 Core 启动失败。丢失或替换 key
 
 删除 Credential 或其 Vault 会移除凭据行，但不会擦除 PostgreSQL 页面、WAL、备份或原生历史中的秘密。此后查询、更新和重复删除返回 404；列表不再包含它；新 Session 不能选择它；不能在已删除 Vault 中创建新 Credential。
 
-现有 Session 保留固定的关联和选择，历史仍可读。下一次需要已删除 Credential 的分派失败；Core 不选择其他 Credential，也不匿名连接。删除不取消运行中的工作、不收回已发送 Runtime 的 token，也不在服务方撤销 grant；需要时自行取消 Session 并撤销 grant。已撤销或无效 OAuth grant 同样失败，直到被替换。
+现有 Session 保留固定的关联和选择，历史仍可读。会启动 Turn 的消息与创建时一样返回 400 `invalid_request_error`，且不创建 Turn；使用 Session 已用过的 `Idempotency-Key` 的请求照常重放或冲突。该检查与分派之间发生的删除以及其他输入，仍在下一次需要已删除 Credential 的分派时失败。Core 不选择其他 Credential，也不匿名连接。删除不取消运行中的工作、不收回已发送 Runtime 的 token，也不在服务方撤销 grant；需要时自行取消 Session 并撤销 grant。已撤销或无效 OAuth grant 同样失败，直到被替换。

@@ -182,13 +182,13 @@ func TestHostedInitializationFailureRecordsSafeSessionFailure(t *testing.T) {
 			if err != nil || read.Environment.Status != "failed" || read.EnvironmentFailure == nil || read.EnvironmentFailure.Reason != test.reason || read.EnvironmentInputActivity != nil || read.LastTurn != nil {
 				t.Fatal("Session read", read.EnvironmentFailure, err)
 			}
-			page, err := sessionAdapter(s).ListSessions(t.Context(), tenant, "", 10, false, nil)
+			page, err := sessionAdapter(s).ListSessions(t.Context(), tenant, "", 10, false, nil, nil)
 			if err != nil || len(page.Sessions) != 1 || !reflect.DeepEqual(page.Sessions[0].EnvironmentFailure, read.EnvironmentFailure) {
 				t.Fatal("Session list", page, err)
 			}
 			events, err := sessionAdapter(s).ListSessionEvents(t.Context(), tenant, session.ID, 0)
-			// Transport may connect while initialization is still running.
-			if len(events) > 0 && events[0].Event.Type == "agent.session.environment.connected" {
+			// Initialization starts and transport may connect before the failure.
+			for len(events) > 0 && (events[0].Event.Type == "agent.session.environment.pending" || events[0].Event.Type == "agent.session.environment.connected") {
 				events = events[1:]
 			}
 
@@ -223,7 +223,7 @@ func TestHostedInitializationFailureRecordsSafeSessionFailure(t *testing.T) {
 			if _, err := sessionAdapter(s).ListSessionEvents(t.Context(), other, session.ID, 0); !errors.Is(err, sessions.ErrNotFound) {
 				t.Fatal("foreign Session events", err)
 			}
-			if page, err := sessionAdapter(s).ListSessions(t.Context(), other, "", 10, false, nil); err != nil || len(page.Sessions) != 0 {
+			if page, err := sessionAdapter(s).ListSessions(t.Context(), other, "", 10, false, nil, nil); err != nil || len(page.Sessions) != 0 {
 				t.Fatal("foreign Session list", page, err)
 			}
 		})
@@ -352,7 +352,7 @@ func TestHostedInitializationFailurePublicHTTP(t *testing.T) {
 			t.Fatal("invalid frame", line)
 		}
 		bodies = append(bodies, data)
-		if frame["type"] == "agent.session.environment.connected" && len(frames) == 0 && len(names) == 1 {
+		if (frame["type"] == "agent.session.environment.pending" || frame["type"] == "agent.session.environment.connected") && len(frames) == 0 && len(names) == 1 {
 			names = nil
 			continue
 		}

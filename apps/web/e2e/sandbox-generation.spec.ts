@@ -64,7 +64,7 @@ test("online configuration retains existing resources and stops rapid polling wh
   await page.getByRole("button", { name: /^Large/ }).click();
   const saved = await saveConfiguration(page);
   expect(saved.response.ok()).toBe(true);
-  expect(saved.input).toMatchObject({ provider: "docker", expected_generation: 1 });
+  expect(saved.input).toMatchObject({ provider: "microsandbox", expected_generation: 1 });
   const current = await saved.response.json() as SandboxDeployment;
   expect(current.generation).toBe(2);
   expect(current.resources.allocations).toBe(before.allocations.length);
@@ -141,7 +141,7 @@ test("unknown target preparation preserves live old-generation service while an 
 test("a generation-only change preserves mixed allocation ownership through failed inventory reads", async ({ page, request }) => {
   await openConsole(page, request, "settings?id=sandbox");
   await expect(rollout(page)).toBeVisible();
-  let expected: { session: string; generation: string }[] = [];
+  let expected: { session: string | null; generation: string }[] = [];
   await page.route("**/core/v1/sandbox/nodes/node-local/allocations", async (route) => {
     const response = await route.fetch();
     const body = await response.json() as { data: SandboxAllocation[] };
@@ -158,7 +158,7 @@ test("a generation-only change preserves mixed allocation ownership through fail
   await expect(table.getByRole("columnheader", { name: "Configuration generation", exact: true })).toBeVisible();
   await expect.poll(() => [...new Set(expected.map((entry) => entry.generation))].sort()).toEqual(["1", "2"]);
   const ownership = () => table.locator("tbody tr").evaluateAll((rows) => rows.map((row) => ({
-    session: row.querySelector("th code")?.getAttribute("title"),
+    session: row.querySelector("th code")?.getAttribute("title") ?? null,
     generation: row.querySelector("td")?.textContent,
   })));
   await expect.poll(ownership).toEqual(expected);
@@ -240,7 +240,7 @@ test("uncertain configuration refresh preserves a draft until its generation cha
   const edit = page.getByRole("dialog", { name: "Change resources", exact: true });
   await edit.getByRole("button", { name: /^Large/ }).click();
   const wizard = edit.getByRole("region", { name: "Change the sandbox configuration", exact: true });
-  const draftSize = await fact(wizard, "Each sandbox").innerText();
+  const draftSize = (await fact(wizard, "Each sandbox").textContent()) ?? "";
   expect(draftSize).not.toBe(committedSize);
   await failNext(request, { method: "PUT", path: deploymentPath, status: 503, message: "Configuration outcome is unconfirmed." });
   const result = await saveConfiguration(page);

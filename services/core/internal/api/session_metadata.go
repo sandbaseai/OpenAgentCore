@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/harnessconfig"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/metadata"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 	"github.com/go-chi/chi/v5"
@@ -16,67 +17,92 @@ import (
 
 func (h *Handler) updateSession(w http.ResponseWriter, r *http.Request) {
 	raw, ok := readJSONObject(w, r)
-	if !ok {
-		return
-	}
-	if writeFieldError(w, metadataTypeError(raw)) {
+	if !ok || writeFieldError(w, validateBody(raw, updateAgentSessionParams)) {
 		return
 	}
 	var request struct {
+		Agent *struct {
+			Model     *string `json:"model"`
+			Reasoning *struct {
+				Effort json.RawMessage `json:"effort"`
+			} `json:"reasoning"`
+			ServiceTier json.RawMessage `json:"service_tier"`
+			Tools       json.RawMessage `json:"tools"`
+		} `json:"agent"`
+		Review   *string         `json:"review"`
 		Metadata json.RawMessage `json:"metadata"`
 	}
-	if err := decodeInputObject(raw, &request, "metadata"); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "Request must be a JSON object containing supported fields.")
+	_ = json.Unmarshal(raw, &request)
+	if request.Agent != nil && request.Agent.Tools != nil {
+		writeFieldError(w, &fieldError{param: "agent.tools", message: "Updating the Session tools is not supported."})
 		return
 	}
-	if len(request.Metadata) == 0 {
+	if request.Agent == nil && request.Review == nil && request.Metadata == nil {
 		writeError(w, http.StatusBadRequest, "invalid_request_error", "At least one update field is required")
 		return
 	}
-	var pairs map[string]*string
-	if err := json.Unmarshal(request.Metadata, &pairs); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "metadata must be null or an object with string values.")
-		return
+	command := sessions.UpdateSessionCommand{TenantID: tenantID(r), SessionID: chi.URLParam(r, "session_id")}
+	if request.Metadata != nil {
+		var values map[string]string
+		_ = json.Unmarshal(request.Metadata, &values)
+		command.Metadata = metadataOrEmpty(values)
+		if writeFieldError(w, metadataFieldError(metadata.Validate(command.Metadata))) {
+			return
+		}
 	}
-	values, err := stringMetadata(pairs)
-	if err == nil {
-		err = metadataFieldError(metadata.Validate(values))
+	configure := func(engine string, stored json.RawMessage) (json.RawMessage, error) {
+		var fields, agent, reasoning map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &fields) // The stored configuration was validated at creation.
+		_ = json.Unmarshal(fields["agent"], &agent)
+		_ = json.Unmarshal(agent["reasoning"], &reasoning)
+		if reasoning == nil {
+			reasoning = map[string]json.RawMessage{}
+		}
+		if a := request.Agent; a != nil {
+			if a.Model != nil {
+				if _, err := harnessconfig.ValidateModel(*a.Model); err != nil {
+					return nil, &fieldError{param: "agent.model", message: err.Error()}
+				}
+				agent["model"], _ = json.Marshal(*a.Model)
+			}
+			if a.Reasoning != nil && a.Reasoning.Effort != nil {
+				reasoning["effort"] = a.Reasoning.Effort
+			}
+			if a.ServiceTier != nil {
+				agent["service_tier"] = a.ServiceTier
+				if isNull(a.ServiceTier) {
+					agent["service_tier"] = json.RawMessage(`"auto"`)
+				}
+			}
+		}
+		if request.Review != nil {
+			delete(fields, "review")
+			if *request.Review == "auto_review" {
+				fields["review"], _ = json.Marshal(*request.Review)
+			}
+		}
+		agent["reasoning"], _ = json.Marshal(reasoning)
+		fields["agent"], _ = json.Marshal(agent)
+		updated, err := json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.Policy.ValidateSessionUpdate(engine, stored, updated); err != nil {
+			return nil, &fieldError{message: err.Error(), code: "unsupported_or_invalid_configuration"}
+		}
+		return updated, nil
 	}
+	if request.Agent != nil || request.Review != nil {
+		command.Configure = configure
+	}
+	session, err := h.Sessions.UpdateSession(r.Context(), command)
 	if err != nil {
 		if !writeFieldError(w, err) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "metadata must be null or an object with string values.")
+			writeSessionsError(w, r, err)
 		}
-		return
-	}
-	session, err := h.Sessions.UpdateSessionMetadata(r.Context(), sessions.UpdateSessionMetadataCommand{TenantID: tenantID(r), SessionID: chi.URLParam(r, "session_id"), Metadata: values})
-	if err != nil {
-		writeSessionsError(w, r, err)
 		return
 	}
 	h.respondSession(w, r, session)
-}
-
-// metadataTypeError reports the first non-string value of a request body's
-// top-level metadata object in document order, before generic body decoding
-// can reject it. Other body and metadata shapes keep their existing errors.
-// The shared body gate has already rejected repeated keys.
-func metadataTypeError(body []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(objectMember(body, "metadata")))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil
-	}
-	for decoder.More() {
-		token, err := decoder.Token()
-		key, isKey := token.(string)
-		var value json.RawMessage
-		if err != nil || !isKey || decoder.Decode(&value) != nil {
-			return nil
-		}
-		if kind := jsonValueKind(value); kind != "a string" {
-			return &fieldError{param: "metadata." + key, message: fmt.Sprintf("Invalid type for 'metadata.%s': expected a string, but got %s instead.", key, kind)}
-		}
-	}
-	return nil
 }
 
 func jsonValueKind(value json.RawMessage) string {
@@ -111,6 +137,14 @@ func stringMetadata(values map[string]*string) (map[string]string, error) {
 		metadata[key] = *values[key]
 	}
 	return metadata, nil
+}
+
+// metadataOrEmpty keeps omitted and null metadata equal to an empty map.
+func metadataOrEmpty(values map[string]string) map[string]string {
+	if values == nil {
+		return map[string]string{}
+	}
+	return values
 }
 
 // metadataFieldError renders a metadata violation with the pinned messages

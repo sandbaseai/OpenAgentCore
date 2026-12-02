@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/obs/log"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/deployment"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/identity"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/vaults"
 )
 
 const DefaultExecutionConcurrency = 4
@@ -81,6 +88,7 @@ func StartWorker(ctx context.Context, dispatcher *Dispatcher, owner Owner) (_ *W
 		return nil, errors.New("execution worker requires the deployment execution operations")
 	}
 	owned.notifications = &executionNotifications{}
+	owned.waitingTurns = new(atomic.Int64)
 	worker := &Worker{concurrency: dispatcher.MaxConcurrentExecutions, dispatcher: owned, lease: owner.Lease, directoryReads: make(chan directoryReadRequest), fileWrites: make(chan fileWriteRequest), stopped: make(chan struct{}), scheduleWake: make(chan struct{}, 1), enrolledConnections: make(map[string]*runtimeConnection)}
 	worker.runtimes, err = newRuntimeManager(owner, owned.Deployment, owned.DeploymentReader, owned.SessionsReader, owned.Registry, owned.ManagedRuntimes)
 	if err != nil {
@@ -134,7 +142,10 @@ func (w *Worker) SubmitInputs(ctx context.Context, tenant, session, key string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := w.dispatcher.validateEngineInputs(value.Engine, value.Configuration, inputs); err != nil {
+	if err := w.dispatcher.ValidateEngineInputs(value.Engine, value.Configuration, inputs); err != nil {
+		return nil, err
+	}
+	if err := w.checkInputCredentials(ctx, value, key, inputs); err != nil {
 		return nil, err
 	}
 	if preparedEnvironmentConfiguration(value.Configuration) {
@@ -144,6 +155,31 @@ func (w *Worker) SubmitInputs(ctx context.Context, tenant, session, key string, 
 		return nil, sessions.ErrInvalidInput
 	}
 	return w.admitInputs(ctx, tenant, session, key, inputs)
+}
+
+// checkInputCredentials rejects a message that would start a Turn whose
+// Session's frozen MCP Credential was deleted, as creation rejects an absent
+// one. It runs before and outside the admission transaction, and never rejects
+// a key the Session already used: admission replays that batch or reports the
+// key conflict. A deletion after the check still fails at dispatch.
+func (w *Worker) checkInputCredentials(ctx context.Context, session sessions.Session, key string, inputs []sessions.Input) error {
+	if (session.LastTurn != nil && !sessions.TerminalStatus(session.LastTurn.Status)) ||
+		!slices.ContainsFunc(inputs, func(input sessions.Input) bool { return input.Kind == "message" }) {
+		return nil
+	}
+	var snapshot Snapshot
+	if json.Unmarshal(session.Configuration, &snapshot) != nil || len(snapshot.MCPCredentials) == 0 {
+		return nil
+	}
+	err := w.dispatcher.Credentials.CheckMCPCredentials(ctx, vaults.CheckMCPCredentials{TenantID: session.TenantID, VaultIDs: snapshot.VaultIDs, Bindings: snapshot.MCPCredentials})
+	var selection *vaults.MCPCredentialSelectionError
+	if !errors.As(err, &selection) {
+		return err
+	}
+	if used, probeErr := w.dispatcher.Sessions.InputKeyUsed(ctx, session.TenantID, session.ID, key, inputs); probeErr != nil || used {
+		return probeErr
+	}
+	return err
 }
 
 // CreateSession validates execution support before the pooled Session
@@ -158,6 +194,11 @@ func (w *Worker) CreateSession(ctx context.Context, tenant string, input session
 		return sessions.Creation{}, sessions.ErrInvalidInput
 	}
 	input.SupportsRetainedNativeHistory = declaration.Capabilities.RetainedNativeHistory.IsSupported()
+	if input.EnvironmentID != "" {
+		if err := w.validateAttach(ctx, tenant, input); err != nil {
+			return sessions.Creation{}, err
+		}
+	}
 	creation, err := w.dispatcher.Sessions.CreateSession(ctx, tenant, input)
 	if err == nil {
 		w.hintRuntimeWake(ctx, creation.Session)
@@ -165,8 +206,79 @@ func (w *Worker) CreateSession(ctx context.Context, tenant string, input session
 			recordInitialInputOrigin(ctx, creation.Session.ID)
 		}
 		w.wakeScheduler()
+		if input.EnvironmentID != "" && creation.Created {
+			// The Environment's compute may be suspended; the Session's first input needs it.
+			w.hintRuntimeWake(ctx, creation.Session)
+		}
 	}
 	return creation, err
+}
+
+// validateAttach checks the Session against what its standalone Environment
+// was created with: the generation it runs on must keep the Harness's native
+// history, and its Egress, which knows no model provider, must reach the
+// Session's model provider.
+func (w *Worker) validateAttach(ctx context.Context, tenant string, input sessions.CreateSession) error {
+	target, err := w.runtimes.deploymentReader.LifecyclePlacement(ctx, deployment.AllocationKey{TenantID: tenant, EnvironmentID: input.EnvironmentID})
+	if err != nil {
+		return err
+	}
+	var spec sandbox.DeploymentSpec
+	var snapshot Snapshot
+	if json.Unmarshal(target.Specification, &spec) != nil || json.Unmarshal(input.Configuration, &snapshot) != nil {
+		return sessions.ErrInvalidInput
+	}
+	if err := sessions.ValidateRetainedHistory(spec.Workspace != nil, input.SupportsRetainedNativeHistory); err != nil {
+		return err
+	}
+	if input.ModelProvider == nil {
+		return nil
+	}
+	created, err := egressFor(spec.Network, snapshot.Environment.Network, "")
+	if err != nil {
+		return err
+	}
+	if !egressCovers(created, input.ModelProvider.BaseURL) {
+		return &sandbox.ConfigurationError{Class: sandbox.ConfigurationInvalid, Code: "model_provider_unreachable", Param: "environment.environment_id",
+			Message: "The environment's network policy does not allow this session's model provider."}
+	}
+	return nil
+}
+
+// CreateEnvironment validates that the deployment can host a standalone
+// Environment before the pooled creation, and wakes the scheduler once it
+// commits.
+func (w *Worker) CreateEnvironment(ctx context.Context, tenant string, input sessions.CreateEnvironment) (string, error) {
+	var environment v1.Environment
+	if err := json.Unmarshal(input.Configuration, &environment); err != nil {
+		return "", sessions.ErrInvalidInput
+	}
+	ready, err := w.runtimes.ensureDeployment(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !ready {
+		return "", ErrExecutionUnavailable
+	}
+	if err := w.runtimes.validateWorkspaceAdmission(ctx); err != nil {
+		return "", err
+	}
+	if err := w.runtimes.validateNetworkAdmission(environment.Network); err != nil {
+		return "", err
+	}
+	if err := w.checkAdmissionOwnership(ctx); err != nil {
+		return "", err
+	}
+	id, err := w.dispatcher.Sessions.CreateEnvironment(ctx, tenant, input)
+	if err == nil {
+		w.wakeScheduler()
+	}
+	return id, err
+}
+
+// ReplayEnvironment returns the Environment a retry's key already created.
+func (w *Worker) ReplayEnvironment(ctx context.Context, tenant string, creator identity.Subject, key string, request json.RawMessage) (string, bool, error) {
+	return w.dispatcher.Sessions.ReplayEnvironment(ctx, tenant, creator, key, request)
 }
 
 // Run retains queued work across restarts, but never replays an uncertain claim.
@@ -193,7 +305,9 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 		w.observeWorkerClosed(closeLease(ctx, w.lease))
 	}()
 	active := make(map[string]bool)
-	w.observeSlots(len(active))
+	// A Session waiting for function results stays reserved but holds no slot.
+	slots := func() int { return len(active) - int(w.dispatcher.waitingTurns.Load()) }
+	w.observeSlots(slots())
 	type completion struct {
 		id  string
 		err error
@@ -239,12 +353,12 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 			exitStage = "runtime_lifecycle"
 			return err
 		case request := <-w.fileWrites:
-			if request.ctx.Err() != nil || active[request.environment.SessionID] || len(active) == w.executionConcurrency() {
+			if request.ctx.Err() != nil || active[request.environment.AttachedSessionID] || slots() >= w.executionConcurrency() {
 				request.result <- fileWriteResult{err: ErrExecutionUnavailable}
 				continue
 			}
-			active[request.environment.SessionID] = true
-			w.observeSlots(len(active))
+			active[request.environment.AttachedSessionID] = true
+			w.observeSlots(slots())
 			running.Add(1)
 			go func() {
 				defer running.Done()
@@ -252,22 +366,22 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 			}()
 			continue
 		case write := <-writesCompleted:
-			delete(active, write.request.environment.SessionID)
-			w.observeSlots(len(active))
+			delete(active, write.request.environment.AttachedSessionID)
+			w.observeSlots(slots())
 			write.request.result <- write.result
 			if !rescanOnCompletion {
 				continue
 			}
 			rescanOnCompletion = false
 		case request := <-w.directoryReads:
-			if request.ctx.Err() != nil || reads == w.executionConcurrency() || (!active[request.environment.SessionID] && len(active) == w.executionConcurrency()) {
+			if request.ctx.Err() != nil || reads == w.executionConcurrency() || (!active[request.environment.AttachedSessionID] && slots() >= w.executionConcurrency()) {
 				request.reply(directoryReadResult{err: ErrExecutionUnavailable})
 				continue
 			}
-			reserved := !active[request.environment.SessionID]
+			reserved := !active[request.environment.AttachedSessionID]
 			if reserved {
-				active[request.environment.SessionID] = true
-				w.observeSlots(len(active))
+				active[request.environment.AttachedSessionID] = true
+				w.observeSlots(slots())
 			}
 			reads++
 			running.Add(1)
@@ -276,7 +390,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 				result := w.runDirectoryRead(ctx, request, reserved)
 				id := ""
 				if reserved {
-					id = request.environment.SessionID
+					id = request.environment.AttachedSessionID
 				}
 				readsCompleted <- readCompletion{id: id, request: request, result: result}
 			}()
@@ -285,7 +399,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 			reads--
 			if read.id != "" {
 				delete(active, read.id)
-				w.observeSlots(len(active))
+				w.observeSlots(slots())
 			}
 			read.request.reply(read.result)
 			if read.id == "" || !rescanOnCompletion {
@@ -294,7 +408,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 			rescanOnCompletion = false
 		case result := <-completed:
 			delete(active, result.id)
-			w.observeSlots(len(active))
+			w.observeSlots(slots())
 			if result.err != nil {
 				exitStage = "execution_completion"
 				return result.err
@@ -330,7 +444,8 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 				return err
 			}
 		}
-		if len(active) == w.executionConcurrency() {
+		w.observeSlots(slots())
+		if slots() >= w.executionConcurrency() {
 			w.observeSchedulerPoll(0, nil)
 			continue
 		}
@@ -339,15 +454,15 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 			w.observeSchedulerPoll(0, nil)
 			continue
 		}
-		work, err := schedule.selectWork(ctx, w, devices, active, !maintenance)
-		w.observeSlots(len(active))
+		work, err := schedule.selectWork(ctx, w, devices, active, !maintenance, w.executionConcurrency()-slots())
+		w.observeSlots(slots())
 		if err != nil {
 			w.observeSchedulerPoll(0, err)
 			exitStage = "select_work"
 			return err
 		}
 		w.observeSchedulerPoll(len(work), nil)
-		rescanOnCompletion = rescanOnCompletion && (len(active) > len(work) || len(active) == w.executionConcurrency())
+		rescanOnCompletion = rescanOnCompletion && (len(active) > len(work) || slots() >= w.executionConcurrency())
 		for _, item := range work {
 			running.Add(1)
 			go func() {
@@ -359,7 +474,11 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 					err = w.runClaim(ctx, item.ExecutionWork)
 				}
 				w.dispatcher.notifications.notify(item.TenantID, item.SessionID)
-				completed <- completion{id: item.SessionID, err: err}
+				// Waiting Turns hold no slot, so more Turns can run than the buffer holds.
+				select {
+				case completed <- completion{id: item.SessionID, err: err}:
+				case <-ctx.Done():
+				}
 			}()
 		}
 	}

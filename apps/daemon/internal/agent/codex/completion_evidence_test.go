@@ -33,7 +33,7 @@ func TestNativeCompletionEvidence(t *testing.T) {
 		for _, visible := range []bool{true, false} {
 			t.Run(tc.name+map[bool]string{true: " visible", false: " hidden"}[visible], func(t *testing.T) {
 				var logs bytes.Buffer
-				cfg := defaultSessionConfig(testStateRoot(t))
+				cfg := defaultSessionConfig(testStateRoot(t), t.TempDir())
 				cfg.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 				out := make(chan proto.Envelope, 64)
 				s := &Session{runID: "run", out: out, cancelCtx: context.Background(), cfg: cfg}

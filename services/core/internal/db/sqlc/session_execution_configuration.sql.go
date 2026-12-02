@@ -43,6 +43,22 @@ func (q *Queries) GetSessionExecutionConfiguration(ctx context.Context, arg GetS
 	return i, err
 }
 
+const markSessionModelSource = `-- name: MarkSessionModelSource :exec
+UPDATE session_execution_configuration SET configuration = jsonb_set(configuration, '{model,source}', '"session"')
+WHERE session_id = $1 AND $2::jsonb #> '{agent,model}' IS DISTINCT FROM $3::jsonb #> '{agent,model}'
+`
+
+type MarkSessionModelSourceParams struct {
+	SessionID pgtype.UUID `json:"session_id"`
+	Before    []byte      `json:"before"`
+	After     []byte      `json:"after"`
+}
+
+func (q *Queries) MarkSessionModelSource(ctx context.Context, arg MarkSessionModelSourceParams) error {
+	_, err := q.db.Exec(ctx, markSessionModelSource, arg.SessionID, arg.Before, arg.After)
+	return err
+}
+
 const saveSessionExecutionConfiguration = `-- name: SaveSessionExecutionConfiguration :exec
 INSERT INTO session_execution_configuration(session_id, configuration, deployment_provider_revision)
 VALUES ($1, $2, $3)

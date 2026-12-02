@@ -37,11 +37,11 @@ func preparationFixture(t *testing.T) (proto.PromptRequestPayload, sessionConfig
 	if err := os.WriteFile(binary, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := defaultSessionConfig(testStateRoot(t))
+	cfg := defaultSessionConfig(testStateRoot(t), t.TempDir())
 	cfg.codexBinary = binary
 	req := proto.PromptRequestPayload{
 		AgentKind: "codex", AgentStateKey: "prepared-session",
-		AgentOptions:                map[string]any{"model": "fixture-model"},
+		Turn: proto.TurnSettings{Model: "fixture-model"}, AgentOptions: map[string]any{},
 		ExecutionControls:           &proto.ExecutionControls{TextVerbosity: "medium"},
 		DisableExecutionEnvironment: true,
 		FunctionTools:               []proto.FunctionTool{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object","properties":{"value":{"type":"integer"}}}`)}},

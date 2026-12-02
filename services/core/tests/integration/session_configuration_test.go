@@ -26,7 +26,7 @@ func TestConfigurationSizeLimitSurvivesJSONBRoundTrip(t *testing.T) {
 	if err != nil || string(got.Configuration) != string(first.Configuration) {
 		t.Fatalf("configuration failed round trip: %v", err)
 	}
-	page, err := sessionAdapter(s).ListSessions(ctx, tenant, "", 10, false, nil)
+	page, err := sessionAdapter(s).ListSessions(ctx, tenant, "", 10, false, nil, nil)
 	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != first.ID {
 		t.Fatalf("configuration broke listing: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestEmptyConfigurationCanonicalizationPreservesCreator(t *testing.T) {
 	for _, configuration := range [][]byte{nil, []byte(`{}`), []byte(` { } `)} {
 		input.Configuration = configuration
 		got, err := s.CreateSession(t.Context(), tenant, input)
-		if err != nil || got.ID != first.ID || string(got.Configuration) != "{}" || got.Creator == nil || *got.Creator != FixtureCreator() {
+		if err != nil || got.ID != first.ID || string(got.Configuration) != `{"environment":{"type":"none"}}` || got.Creator == nil || *got.Creator != FixtureCreator() {
 			t.Fatal("canonical retry changed identity or creator", err)
 		}
 	}

@@ -8,7 +8,7 @@ import {
   hostHistoryFields, hostHistoryPointFields, nodeAllocationDiagnosticValues, nodeAllocationFields, nodeDetailFields,
   capacityFields, configurationOptionFields, configurationOptionRequired, configurationOptionsFields, nodeDiagnosticCodeValues, nodeFields, nodeHostFields, nodeRolloutFields, nodeRolloutRequired, nodeRolloutStateValues, resetModeValues,
   resetFields, resetOfflineNodeFields, resetRemainingFields, rolloutFields, rolloutNodesFields, rolloutStateValues,
-  sandboxAllocationListFields, sandboxNodeListFields, sandboxResourcesFields, sandboxResourcesRequired, suspensionFields,
+  sandboxAllocationListFields, sandboxNodeListFields, networkFields, sandboxResourcesFields, sandboxResourcesRequired, suspensionFields,
   type ConfigurationOption, type DeploymentSpec, type DeploymentView, type HostHistoryPoint, type Node, type NodeAllocation, type NodeDetail, type NodeDiagnosticCode,
   type NodeHost, type NodeRollout, type NodeUpdate, type Reset, type ResetOfflineNode, type ResetRequest, type Rollout,
   type SandboxIdlePolicyInput, type SandboxDeploymentInput, type SandboxEnrollmentToken, type SandboxResources as SandboxResourcesResource,
@@ -102,7 +102,9 @@ function projectSpecification(value: unknown): SandboxSpecification {
   const specification = members(value, deploymentSpecFields, deploymentSpecRequired);
   const resources = members(specification.resources, sandboxResourcesFields, sandboxResourcesRequired);
   valid(Object.values(resources).every(isNonnegativeInteger));
-  const result: SandboxSpecification = { resources: { ...resources } as unknown as SandboxResources };
+  const network = members(specification.network, networkFields, networkFields);
+  valid(typeof network.public === "boolean" && Array.isArray(network.domains) && network.domains.every((name) => typeof name === "string"));
+  const result: SandboxSpecification = { resources: { ...resources } as unknown as SandboxResources, network: { public: network.public as boolean, domains: [...(network.domains as string[])] } };
   if (hasOwn(specification, "workspace")) {
     const workspace = members(specification.workspace, deploymentContract.workspace_fields);
     if (!isOneOf(attachmentKindValues, workspace.attachment) || typeof workspace.user_xattr !== "boolean" || typeof workspace.capacity_quota !== "boolean") return invalidSandboxResponse();
@@ -160,8 +162,8 @@ function projectDeployment(value: unknown): SandboxDeployment {
   const suspension = deployment.suspension === null ? null : members(deployment.suspension, suspensionFields);
   const configured = hasOwn(deployment, "specification");
   valid(strings(deployment, ["installation_id", "core_url"]) && (deployment.provider === "" || (typeof deployment.provider === "string" && hasOwn(deploymentContract.providers, deployment.provider))) && isOneOf(deploymentModeValues, deployment.mode) &&
-    [deployment.owner_epoch, deployment.generation, resources.allocations, resources.running, resources.pending].every(isNonnegativeInteger) &&
-    (suspension === null || [suspension.idle_seconds, suspension.retention_seconds].every(isNonnegativeInteger)) &&
+    [deployment.owner_epoch, deployment.generation, deployment.idle_seconds, resources.allocations, resources.running, resources.pending].every(isNonnegativeInteger) &&
+    (suspension === null || isNonnegativeInteger(suspension.retention_seconds)) &&
     configured === hasOwn(deployment, "specification_digest") && (!configured || (typeof deployment.specification_digest === "string" && deployment.specification_digest !== "")));
   return {
     ...deployment, rollout: projectRollout(deployment.rollout, deployment.mode, Number(resources.allocations) + Number(resources.pending)), reset: projectReset(deployment.reset, Number(resources.allocations) + Number(resources.pending)), resources: { ...resources } as unknown as SandboxDeployment["resources"], suspension: suspension && { ...suspension } as unknown as SandboxDeployment["suspension"],
@@ -201,14 +203,14 @@ function projectNodeDetail(value: unknown, nodeId: string): SandboxNodeDetail {
   return { ...node, host: { ...observed } as unknown as NodeHost, history: { resolution_seconds: buckets.resolution_seconds as number, points } };
 }
 
-const allocationStrings = ["id", "node_id", "tenant_id", "session_id", "environment_id", "state", "compute_phase", "initialization", "diagnostic"];
+const allocationStrings = ["id", "node_id", "tenant_id", "environment_id", "state", "compute_phase", "initialization", "diagnostic"];
 function projectAllocations(value: unknown, nodeId: string): { data: SandboxAllocation[] } {
   const list = members(value, sandboxAllocationListFields);
   valid(Array.isArray(list.data));
   return { data: (list.data as unknown[]).map((entry) => {
     const allocation = members(entry, nodeAllocationFields);
     valid(isNonnegativeInteger(allocation.deployment_generation) && strings(allocation, allocationStrings) && sameResourceId(allocation.node_id as string, nodeId) && isOneOf(nodeAllocationDiagnosticValues, allocation.diagnostic) &&
-      nullable(timestamp)(allocation.compute_phase_changed_at) && timestamp(allocation.created_at));
+      nullable(timestamp)(allocation.compute_phase_changed_at) && (allocation.session_id === null || typeof allocation.session_id === "string") && timestamp(allocation.created_at));
     return { ...allocation } as unknown as SandboxAllocation;
   }) };
 }
@@ -245,7 +247,7 @@ export class SandboxAdminClient {
   updateDeployment(input: UpdateSandboxDeployment, options?: ReadOptions): Promise<SandboxDeployment> {
     return this.#writeDeployment("PUT", input, options);
   }
-  async updateSuspension(input: SandboxIdlePolicyInput, options?: ReadOptions): Promise<SandboxDeployment> {
+  async updateIdleSeconds(input: SandboxIdlePolicyInput, options?: ReadOptions): Promise<SandboxDeployment> {
     return projectDeployment(await this.#core.json("/deployment", options, "PATCH", input));
   }
   async startReset(input: StartSandboxReset, options?: ReadOptions): Promise<SandboxDeployment> {

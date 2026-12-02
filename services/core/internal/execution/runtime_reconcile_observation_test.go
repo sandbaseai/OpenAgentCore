@@ -41,7 +41,7 @@ func TestReconcileTraceCorrelatesSlowObservationAndPendingScan(t *testing.T) {
 	pending := false
 	provider := &reconcileObservationProvider{entered: make(chan struct{}), release: make(chan struct{})}
 	reader := &strictDeploymentReader{t: t, lifecycleAllocations: func(context.Context, string, string) ([]deployment.Allocation, error) {
-		return []deployment.Allocation{{ID: "old-allocation", SessionID: "old-session", ProviderKey: "installation", ComputePhase: "disabled", State: "running", CreateSettled: true}}, nil
+		return []deployment.Allocation{{ID: "old-allocation", AttachedSessionID: "old-session", ProviderKey: "installation", ComputePhase: "disabled", State: "running", CreateSettled: true}}, nil
 	}, unallocatedEnvironments: func(context.Context, string, string) ([]deployment.UnallocatedEnvironment, error) {
 		pending = true
 		return nil, nil

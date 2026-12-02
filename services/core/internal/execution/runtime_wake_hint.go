@@ -56,7 +56,7 @@ func (w *Worker) hintRuntimeWake(ctx context.Context, session sessions.Session) 
 		return
 	}
 	if err != nil || owner.ProviderKey != config.InstallationID || owner.State != "running" ||
-		!owner.CreateSettled || owner.SessionDeleted || owner.Expired {
+		!owner.CreateSettled || owner.Ended || owner.Expired {
 		return
 	}
 	switch owner.ComputePhase {

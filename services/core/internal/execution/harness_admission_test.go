@@ -149,12 +149,40 @@ func TestRetainedNativeHistoryDependsOnExternalWorkspace(t *testing.T) {
 	}
 }
 
-// Runtime enforces no network policy, so admission runs only enabled networking.
-func TestAdmissionRejectsUnenforcedNetworkPolicy(t *testing.T) {
+// Only a hosted sandbox can enforce a network policy.
+func TestSelfHostedAdmissionRejectsNetworkPolicy(t *testing.T) {
 	for access, valid := range map[string]bool{"enabled": true, "disabled": false, "restricted": false} {
-		raw := json.RawMessage(`{"agent":{"model":"model"},"environment":{"type":"openai_hosted","network":{"access":"` + access + `"}}}`)
+		raw := json.RawMessage(`{"agent":{"model":"model"},"environment":{"type":"self_hosted","workspace_directory":"/work","network":{"access":"` + access + `"}}}`)
 		if err := (Policy{}).ValidateSessionConfiguration("codex", raw); (err == nil) != valid {
 			t.Fatal(access, err)
 		}
+	}
+}
+
+// Saved settings no Harness runs natively are rejected at admission on every Harness.
+func TestAgentOptionsWithoutNativeHomeAreRejected(t *testing.T) {
+	declaration := harnesstest.Declaration("fixture", nil)
+	agent := func(mutate func(*v1.Agent)) Snapshot {
+		a := v1.Agent{Model: "fixture", ServiceTier: "auto", Tools: []json.RawMessage{}}
+		mutate(&a)
+		return Snapshot{Agent: a, Environment: v1.Environment{Type: "none"}}
+	}
+	for name, mutate := range map[string]func(*v1.Agent){
+		"compaction":   func(a *v1.Agent) { a.Compaction = json.RawMessage(`{"async":true}`) },
+		"time":         func(a *v1.Agent) { a.Experimental = json.RawMessage(`{"time_awareness":true}`) },
+		"automations":  func(a *v1.Agent) { a.Tools = []json.RawMessage{json.RawMessage(`{"type":"automations"}`)} },
+		"computer_use": func(a *v1.Agent) { a.Tools = []json.RawMessage{json.RawMessage(`{"type":"computer_use"}`)} },
+		"ultrafast":    func(a *v1.Agent) { a.ServiceTier = "ultrafast" },
+	} {
+		if err := validateDeclaredConfiguration(declaration, agent(mutate)); err == nil {
+			t.Errorf("%s admitted without declared support", name)
+		}
+	}
+	// Blocking compaction and disabled time awareness are the native defaults.
+	ok := agent(func(a *v1.Agent) {
+		a.Compaction, a.Experimental = json.RawMessage(`{"async":false}`), json.RawMessage(`{"time_awareness":false}`)
+	})
+	if err := validateDeclaredConfiguration(declaration, ok); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -51,16 +51,33 @@ func (q *Queries) CountRuntimeRetainedAllocations(ctx context.Context, providerK
 	return count, err
 }
 
+const endUnattachedStandaloneEnvironment = `-- name: EndUnattachedStandaloneEnvironment :exec
+UPDATE environments e SET status = 'expired'
+FROM environment_liveness l
+WHERE e.id = $1 AND l.id = e.id AND l.active AND NOT e.session_owned
+  AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.environment_id = e.id AND s.deleted_at IS NULL)
+  AND EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id)
+  AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id AND a.state IN ('creating', 'running'))
+`
+
+// An unattached standalone Environment whose compute is gone or being removed has nothing to resume, so it ends.
+// One that never had compute is waiting for its first placement and stays.
+func (q *Queries) EndUnattachedStandaloneEnvironment(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, endUnattachedStandaloneEnvironment, id)
+	return err
+}
+
 const getRuntimeActivity = `-- name: GetRuntimeActivity :one
 SELECT clock_timestamp()::timestamptz AS observed_at,
     GREATEST(a.compute_activity_at, a.compute_phase_changed_at,
     (SELECT max(f.settled_at) FROM environment_file_writes f WHERE f.environment_id = e.id))::timestamptz AS last_activity,
-    (EXISTS (SELECT 1 FROM turns t WHERE t.session_id = e.session_id AND t.status IN ('queued','in_progress','waiting'))
-     OR EXISTS (SELECT 1 FROM subagent_turns t WHERE t.session_id = e.session_id AND t.status IN ('queued','in_progress','waiting'))
-     OR EXISTS (SELECT 1 FROM environment_input_reservations r WHERE r.session_id = e.session_id AND r.state = 'pending')
+    (EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.status IN ('queued','in_progress','waiting'))
+     OR EXISTS (SELECT 1 FROM subagent_turns t WHERE t.session_id = s.id AND t.status IN ('queued','in_progress','waiting'))
+     OR EXISTS (SELECT 1 FROM environment_input_reservations r WHERE r.session_id = s.id AND r.state = 'pending')
      OR EXISTS (SELECT 1 FROM environment_file_writes f WHERE f.environment_id = e.id AND f.state = 'pending'))::boolean AS busy,
     a.compute_wake_requested
 FROM runtime_allocations a JOIN environments e ON e.id = a.environment_id
+LEFT JOIN sessions s ON s.environment_id = e.id AND s.deleted_at IS NULL
 WHERE a.id = $1
 `
 
@@ -81,6 +98,17 @@ func (q *Queries) GetRuntimeActivity(ctx context.Context, id pgtype.UUID) (GetRu
 		&i.ComputeWakeRequested,
 	)
 	return i, err
+}
+
+const getSessionEnvironmentID = `-- name: GetSessionEnvironmentID :one
+SELECT environment_id FROM sessions WHERE id = $1
+`
+
+func (q *Queries) GetSessionEnvironmentID(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getSessionEnvironmentID, id)
+	var environment_id pgtype.UUID
+	err := row.Scan(&environment_id)
+	return environment_id, err
 }
 
 const moveSuspendedRuntimeCompute = `-- name: MoveSuspendedRuntimeCompute :one
@@ -149,25 +177,36 @@ func (q *Queries) MoveSuspendedRuntimeCompute(ctx context.Context, arg MoveSuspe
 
 const recordRuntimeTerminalActivity = `-- name: RecordRuntimeTerminalActivity :exec
 UPDATE runtime_allocations a SET compute_activity_at = clock_timestamp()
-FROM environments e
-WHERE a.environment_id = e.id AND e.session_id = $1
+FROM sessions s
+WHERE a.environment_id = s.environment_id AND s.id = $1
     AND a.state = 'running'
 `
 
-func (q *Queries) RecordRuntimeTerminalActivity(ctx context.Context, sessionID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, recordRuntimeTerminalActivity, sessionID)
+func (q *Queries) RecordRuntimeTerminalActivity(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, recordRuntimeTerminalActivity, id)
+	return err
+}
+
+const recordStandaloneActivity = `-- name: RecordStandaloneActivity :exec
+UPDATE runtime_allocations a SET compute_activity_at = clock_timestamp()
+FROM environments e
+WHERE e.id = $1 AND NOT e.session_owned AND a.environment_id = e.id AND a.state <> 'released'
+`
+
+func (q *Queries) RecordStandaloneActivity(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, recordStandaloneActivity, id)
 	return err
 }
 
 const runtimeComputeBlocksAdmission = `-- name: RuntimeComputeBlocksAdmission :one
 SELECT EXISTS (
-    SELECT 1 FROM runtime_allocations a JOIN environments e ON e.id = a.environment_id
-    WHERE e.session_id = $1 AND a.state <> 'released' AND a.compute_phase NOT IN ('disabled', 'running')
+    SELECT 1 FROM runtime_allocations a JOIN sessions s ON s.environment_id = a.environment_id
+    WHERE s.id = $1 AND a.state <> 'released' AND a.compute_phase NOT IN ('disabled', 'running')
 )::boolean
 `
 
-func (q *Queries) RuntimeComputeBlocksAdmission(ctx context.Context, sessionID pgtype.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, runtimeComputeBlocksAdmission, sessionID)
+func (q *Queries) RuntimeComputeBlocksAdmission(ctx context.Context, id pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, runtimeComputeBlocksAdmission, id)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -175,13 +214,13 @@ func (q *Queries) RuntimeComputeBlocksAdmission(ctx context.Context, sessionID p
 
 const sessionHasRuntimeNode = `-- name: SessionHasRuntimeNode :one
 SELECT EXISTS (
-    SELECT 1 FROM runtime_allocations a JOIN environments e ON e.id = a.environment_id
-    WHERE e.session_id = $1 AND a.state <> 'released' AND a.node_id IS NOT NULL
+    SELECT 1 FROM runtime_allocations a JOIN sessions s ON s.environment_id = a.environment_id
+    WHERE s.id = $1 AND a.state <> 'released' AND a.node_id IS NOT NULL
 )::boolean
 `
 
-func (q *Queries) SessionHasRuntimeNode(ctx context.Context, sessionID pgtype.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, sessionHasRuntimeNode, sessionID)
+func (q *Queries) SessionHasRuntimeNode(ctx context.Context, id pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, sessionHasRuntimeNode, id)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -242,9 +281,10 @@ func (q *Queries) SetRuntimeCompute(ctx context.Context, arg SetRuntimeComputePa
 const touchRuntimeActivity = `-- name: TouchRuntimeActivity :exec
 UPDATE runtime_allocations a
 SET compute_activity_at = CASE WHEN a.state = 'released' AND a.compute_wake_requested THEN a.compute_activity_at ELSE clock_timestamp() END, compute_wake_requested = true
-FROM environments e JOIN sessions s ON s.id = e.session_id
-WHERE a.environment_id = e.id AND s.tenant_id = $1
-    AND e.id = $2 AND s.deleted_at IS NULL
+FROM environments e
+WHERE a.environment_id = e.id AND e.tenant_id = $1
+    AND e.id = $2
+    AND EXISTS (SELECT 1 FROM sessions s WHERE s.environment_id = e.id AND s.deleted_at IS NULL)
     AND ((a.state = 'running' AND a.compute_phase <> 'disabled') OR a.id = $3::uuid)
 `
 

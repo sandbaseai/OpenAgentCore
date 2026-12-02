@@ -22,6 +22,7 @@ func TestComputeProfileFrozenBeforeAllocationSurvivesReconfiguration(t *testing.
 	f := newFixture(t)
 	changes, _ := f.execution(t)
 	input := setupE2BSelection()
+	input.Network = sandbox.DefaultNetwork()
 	input.ComputeProfiles = map[string]sandbox.ComputeProfile{"memory-8g": {Resources: sandbox.Resources{CPUs: 4, MemoryMiB: 8192}, Configuration: &e2b.DeploymentConfiguration{Template: "large:" + uuid.NewString()}}}
 	installation, view := f.initialize(t, changes, input)
 	if view.Generation != 2 || view.Specification.Resources.MemoryMiB != 2048 || view.ComputeProfiles["memory-8g"].Generation != 1 {
@@ -102,6 +103,9 @@ func TestComputeProfileFrozenBeforeAllocationSurvivesReconfiguration(t *testing.
 	setup, err := f.service.AllocationSetup(t.Context(), sandbox.Reference{TenantID: tenant, EnvironmentID: key.EnvironmentID, AllocationID: allocation.ID})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !setup.Specification.Network.Public {
+		t.Fatal("frozen profile lost the deployment network cap")
 	}
 	if setup.Specification.Resources.MemoryMiB != 8192 || setup.Specification.Resources.CPUs != 4 {
 		t.Fatal("wrong retained resources")

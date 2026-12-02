@@ -34,7 +34,7 @@ func TestComputeProfilesInheritOnlyCredentialAndRejectEndpointChanges(t *testing
 
 func TestComputeProfilesDoNotRequireOptionalDiscovery(t *testing.T) {
 	registry := Builtin()
-	adapter := registry.adapters["docker"]
+	adapter := registry.adapters["microsandbox"]
 	adapter.Mode = sandbox.DeploymentDirect
 	adapter.BuildLocal = nil
 	adapter.NodeArtifacts = nil
@@ -48,7 +48,7 @@ func TestComputeProfilesDoNotRequireOptionalDiscovery(t *testing.T) {
 	if err != nil || prepared.ComputeProfiles["memory-8g"].Resources.MemoryMiB != 8192 {
 		t.Fatal("optional discovery blocked direct profile", err)
 	}
-	input.Provider = "docker"
+	input.Provider = "microsandbox"
 	if _, err = registry.Normalize(input); err == nil {
 		t.Fatal("node provider admitted compute profiles")
 	}

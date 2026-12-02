@@ -398,7 +398,15 @@ func (f *fakeEnvironmentWorkspaces) WriteEnvironmentFile(a0 context.Context, a1 
 type fakeEnvironmentsReader struct {
 	t                              testing.TB
 	getEnvironment                 func(context.Context, string, string) (sessions.Environment, error)
+	listEnvironments               func(context.Context, string, identity.Subject, string, int, bool) ([]sessions.Environment, bool, error)
 	projectExecutorCredentialState func(context.Context, identity.Principal, string) (sessions.ExecutorCredentialState, error)
+}
+
+func (f *fakeEnvironmentsReader) ListEnvironments(a0 context.Context, a1 string, a2 identity.Subject, a3 string, a4 int, a5 bool) ([]sessions.Environment, bool, error) {
+	if f.listEnvironments == nil {
+		unexpectedCall(f.t, "ListEnvironments")
+	}
+	return f.listEnvironments(a0, a1, a2, a3, a4, a5)
 }
 
 func (f *fakeEnvironmentsReader) GetEnvironment(a0 context.Context, a1 string, a2 string) (sessions.Environment, error) {
@@ -544,8 +552,9 @@ func (f *fakeInstallationBindings) AddressBindings(a0 context.Context) (deployme
 }
 
 type fakeItems struct {
-	t         testing.TB
-	listItems func(context.Context, string, string, string, int, bool) (sessions.ItemPage, error)
+	t             testing.TB
+	listItems     func(context.Context, string, string, string, int, bool) (sessions.ItemPage, error)
+	listTurnItems func(context.Context, string, string, string, string, int, bool) (sessions.ItemPage, error)
 }
 
 func (f *fakeItems) ListItems(a0 context.Context, a1 string, a2 string, a3 string, a4 int, a5 bool) (sessions.ItemPage, error) {
@@ -553,6 +562,13 @@ func (f *fakeItems) ListItems(a0 context.Context, a1 string, a2 string, a3 strin
 		unexpectedCall(f.t, "ListItems")
 	}
 	return f.listItems(a0, a1, a2, a3, a4, a5)
+}
+
+func (f *fakeItems) ListTurnItems(a0 context.Context, a1 string, a2 string, a3 string, a4 string, a5 int, a6 bool) (sessions.ItemPage, error) {
+	if f.listTurnItems == nil {
+		unexpectedCall(f.t, "ListTurnItems")
+	}
+	return f.listTurnItems(a0, a1, a2, a3, a4, a5, a6)
 }
 
 type fakeMetrics struct {
@@ -764,8 +780,20 @@ func (f *fakeSessionAdmin) GetManagedSessionArchive(a0 context.Context, a1 strin
 }
 
 type fakeSessionAdmission struct {
-	t             testing.TB
-	createSession func(context.Context, string, sessions.CreateSession) (sessions.Creation, error)
+	t                 testing.TB
+	createSession     func(context.Context, string, sessions.CreateSession) (sessions.Creation, error)
+	createEnvironment func(context.Context, string, sessions.CreateEnvironment) (string, error)
+}
+
+func (f *fakeSessionAdmission) ReplayEnvironment(context.Context, string, identity.Subject, string, json.RawMessage) (string, bool, error) {
+	return "", false, nil
+}
+
+func (f *fakeSessionAdmission) CreateEnvironment(a0 context.Context, a1 string, a2 sessions.CreateEnvironment) (string, error) {
+	if f.createEnvironment == nil {
+		unexpectedCall(f.t, "CreateEnvironment")
+	}
+	return f.createEnvironment(a0, a1, a2)
 }
 
 func (f *fakeSessionAdmission) CreateSession(a0 context.Context, a1 string, a2 sessions.CreateSession) (sessions.Creation, error) {
@@ -837,16 +865,16 @@ func (f *fakeSessionEvents) SessionStreamSnapshot(a0 context.Context, a1 string,
 
 type fakeSessions struct {
 	t                     testing.TB
-	updateSessionMetadata func(context.Context, sessions.UpdateSessionMetadataCommand) (sessions.Session, error)
+	updateSession         func(context.Context, sessions.UpdateSessionCommand) (sessions.Session, error)
 	deleteSession         func(context.Context, sessions.DeleteSessionCommand) error
 	auditSessionOperation func(context.Context, sessions.AuditSessionOperationCommand) error
 }
 
-func (f *fakeSessions) UpdateSessionMetadata(a0 context.Context, a1 sessions.UpdateSessionMetadataCommand) (sessions.Session, error) {
-	if f.updateSessionMetadata == nil {
-		unexpectedCall(f.t, "UpdateSessionMetadata")
+func (f *fakeSessions) UpdateSession(a0 context.Context, a1 sessions.UpdateSessionCommand) (sessions.Session, error) {
+	if f.updateSession == nil {
+		unexpectedCall(f.t, "UpdateSession")
 	}
-	return f.updateSessionMetadata(a0, a1)
+	return f.updateSession(a0, a1)
 }
 
 func (f *fakeSessions) DeleteSession(a0 context.Context, a1 sessions.DeleteSessionCommand) error {
@@ -874,7 +902,7 @@ type fakeSessionsReader struct {
 	getInputReceipts func(context.Context, string, string, string) (v1.SessionInputReceipts, error)
 	t                testing.TB
 	getSession       func(context.Context, string, string) (sessions.Session, error)
-	listSessions     func(context.Context, string, string, int, bool, *string) (sessions.Page, error)
+	listSessions     func(context.Context, string, string, int, bool, *string, map[string]string) (sessions.Page, error)
 }
 
 func (f *fakeSessionsReader) GetSession(a0 context.Context, a1 string, a2 string) (sessions.Session, error) {
@@ -884,11 +912,11 @@ func (f *fakeSessionsReader) GetSession(a0 context.Context, a1 string, a2 string
 	return f.getSession(a0, a1, a2)
 }
 
-func (f *fakeSessionsReader) ListSessions(a0 context.Context, a1 string, a2 string, a3 int, a4 bool, a5 *string) (sessions.Page, error) {
+func (f *fakeSessionsReader) ListSessions(a0 context.Context, a1 string, a2 string, a3 int, a4 bool, a5 *string, a6 map[string]string) (sessions.Page, error) {
 	if f.listSessions == nil {
 		unexpectedCall(f.t, "ListSessions")
 	}
-	return f.listSessions(a0, a1, a2, a3, a4, a5)
+	return f.listSessions(a0, a1, a2, a3, a4, a5, a6)
 }
 
 type fakeSkills struct {
@@ -1062,11 +1090,13 @@ func (f *fakeTurns) ListTurns(a0 context.Context, a1 string, a2 string, a3 strin
 type fakeVaults struct {
 	t                      testing.TB
 	createVault            func(context.Context, vaults.CreateVault) (vaults.Vault, error)
+	updateVault            func(context.Context, vaults.UpdateVault) (vaults.Vault, error)
 	deleteVault            func(context.Context, vaults.DeleteVault) (string, error)
 	createStaticCredential func(context.Context, vaults.CreateStaticCredential) (vaults.Credential, error)
 	updateStaticCredential func(context.Context, vaults.UpdateStaticCredential) (vaults.Credential, error)
 	createOAuthCredential  func(context.Context, vaults.CreateOAuthCredential) (vaults.Credential, error)
 	updateOAuthCredential  func(context.Context, vaults.UpdateOAuthCredential) (vaults.Credential, error)
+	updateCredentialMeta   func(context.Context, vaults.UpdateCredentialMetadata) (vaults.Credential, error)
 	deleteCredential       func(context.Context, vaults.DeleteCredential) (string, error)
 	resolveMCPCredentials  func(context.Context, vaults.ResolveMCPCredentials) ([]vaults.MCPCredentialBinding, error)
 }
@@ -1076,6 +1106,20 @@ func (f *fakeVaults) CreateVault(a0 context.Context, a1 vaults.CreateVault) (vau
 		unexpectedCall(f.t, "CreateVault")
 	}
 	return f.createVault(a0, a1)
+}
+
+func (f *fakeVaults) UpdateVault(a0 context.Context, a1 vaults.UpdateVault) (vaults.Vault, error) {
+	if f.updateVault == nil {
+		unexpectedCall(f.t, "UpdateVault")
+	}
+	return f.updateVault(a0, a1)
+}
+
+func (f *fakeVaults) UpdateCredentialMetadata(a0 context.Context, a1 vaults.UpdateCredentialMetadata) (vaults.Credential, error) {
+	if f.updateCredentialMeta == nil {
+		unexpectedCall(f.t, "UpdateCredentialMetadata")
+	}
+	return f.updateCredentialMeta(a0, a1)
 }
 
 func (f *fakeVaults) DeleteVault(a0 context.Context, a1 vaults.DeleteVault) (string, error) {

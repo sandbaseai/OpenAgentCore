@@ -90,7 +90,7 @@ func workspaceSettlementFixtureWithSetup(t *testing.T, provider sandbox.SandboxP
 	owner := Owner{Lease: lease, Deployment: operations, Sessions: sessionExecution(t, lease)}
 	var installation, nodeID string
 	if setup == nil {
-		installation, nodeID = workspaceNodeSetup(t, true)(owner, deployments, reader)
+		installation, nodeID = workspaceNodeSetup(t)(owner, deployments, reader)
 	} else {
 		installation, nodeID = setup(owner, deployments, reader)
 	}
@@ -110,6 +110,10 @@ func workspaceSettlementFixtureWithSetup(t *testing.T, provider sandbox.SandboxP
 		t.Fatal(err)
 	}
 	session := created.Session
+	// The fixture's Environment is already prepared.
+	if _, err := pool.Exec(t.Context(), `UPDATE environments SET initialization='complete' WHERE id=$1`, session.Environment.ID); err != nil {
+		t.Fatal(err)
+	}
 	if nodeID != "" {
 		if _, err := operations.EnsurePlacement(t.Context(), deployment.AllocationKey{TenantID: session.TenantID, EnvironmentID: session.Environment.ID}, installation); err != nil {
 			t.Fatal(err)
@@ -220,13 +224,10 @@ func TestDeletedUnknownWorkspaceCreationRequiresOwnedSettlementReceipt(t *testin
 			t.Fatal(err)
 		}
 		observeErr := lifecycle.observe(ctx, allocation)
-		if observation == "unknown" && !errors.Is(observeErr, sandbox.ErrComputeUnconfirmed) {
-			t.Fatal("unknown observation changed semantics", observeErr)
-		}
 		if observation == "foreign" && !errors.Is(observeErr, sandbox.ErrOwnership) {
 			t.Fatal("foreign settlement accepted", observeErr)
 		}
-		if (observation == "absent" || observation == "settled") && observeErr != nil {
+		if observation != "foreign" && observeErr != nil {
 			t.Fatal(observeErr)
 		}
 		if _, err = lifecycle.workspaces.DeleteBatch(ctx, ""); err != nil {

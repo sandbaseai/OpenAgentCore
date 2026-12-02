@@ -49,7 +49,7 @@ func runtimeSuspensionSQL(t *testing.T, pool *pgxpool.Pool, query string, args .
 func runtimeSuspensionCompleted(t *testing.T, pool *pgxpool.Pool, owner deployment.Allocation) string {
 	t.Helper()
 	id := uuid.NewString()
-	runtimeSuspensionSQL(t, pool, `INSERT INTO turns(id,session_id,status,completed_at) VALUES($1,$2,'completed',clock_timestamp()-interval '10 minutes')`, id, owner.SessionID)
+	runtimeSuspensionSQL(t, pool, `INSERT INTO turns(id,session_id,status,completed_at,settings) VALUES($1,$2,'completed',clock_timestamp()-interval '10 minutes','{}')`, id, owner.AttachedSessionID)
 	return id
 }
 
@@ -79,16 +79,16 @@ func TestRuntimeSuspensionRequiresIdleAndNoPendingWork(t *testing.T) {
 			}
 			switch kind {
 			case "queued", "in_progress", "waiting":
-				runtimeSuspensionSQL(t, pool, `INSERT INTO turns(id,session_id,status) VALUES($1,$2,$3)`, uuid.NewString(), owner.SessionID, kind)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO turns(id,session_id,status,settings) VALUES($1,$2,$3,'{}')`, uuid.NewString(), owner.AttachedSessionID, kind)
 			case "subagent_queued", "subagent_in_progress", "subagent_waiting":
 				child := uuid.NewString()
-				runtimeSuspensionSQL(t, pool, `INSERT INTO turn_events(session_id,turn_id,ordinal,kind,payload) VALUES($1,$2,1,'subagent','{}')`, owner.SessionID, completed)
-				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_identities(id,session_id,device_id,engine,native_id,parent_native_id,native_created_at,first_turn_id,first_event_ordinal) VALUES($1,$2,$3,'codex','child','root',1,$4,1)`, child, owner.SessionID, owner.DeviceID, completed)
-				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_turns(id,session_id,subagent_id,native_id,status,created_at) VALUES($1,$2,$3,'child-turn',$4,clock_timestamp())`, uuid.NewString(), owner.SessionID, child, strings.TrimPrefix(kind, "subagent_"))
+				runtimeSuspensionSQL(t, pool, `INSERT INTO turn_events(session_id,turn_id,ordinal,kind,payload) VALUES($1,$2,1,'subagent','{}')`, owner.AttachedSessionID, completed)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_identities(id,session_id,device_id,engine,native_id,parent_native_id,native_created_at,first_turn_id,first_event_ordinal) VALUES($1,$2,$3,'codex','child','root',1,$4,1)`, child, owner.AttachedSessionID, owner.DeviceID, completed)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_turns(id,session_id,subagent_id,native_id,status,created_at) VALUES($1,$2,$3,'child-turn',$4,clock_timestamp())`, uuid.NewString(), owner.AttachedSessionID, child, strings.TrimPrefix(kind, "subagent_"))
 			case "initial_input":
-				runtimeSuspensionSQL(t, pool, `INSERT INTO environment_input_reservations(id,session_id,idempotency_key,batch,is_initial,created_at,deadline) VALUES($1,$2,'initial','[{}]',true,clock_timestamp(),clock_timestamp()+interval '1 minute')`, uuid.NewString(), owner.SessionID)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO environment_input_reservations(id,session_id,idempotency_key,batch,is_initial,created_at,deadline,settings) VALUES($1,$2,'initial','[{}]',true,clock_timestamp(),clock_timestamp()+interval '1 minute','{}')`, uuid.NewString(), owner.AttachedSessionID)
 			case "input_reservation":
-				runtimeSuspensionSQL(t, pool, `INSERT INTO environment_input_reservations(id,session_id,idempotency_key,batch,created_at,deadline) VALUES($1,$2,'pending','[{}]',clock_timestamp(),clock_timestamp()+interval '1 minute')`, uuid.NewString(), owner.SessionID)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO environment_input_reservations(id,session_id,idempotency_key,batch,created_at,deadline,settings) VALUES($1,$2,'pending','[{}]',clock_timestamp(),clock_timestamp()+interval '1 minute','{}')`, uuid.NewString(), owner.AttachedSessionID)
 			case "file_write":
 				runtimeSuspensionSQL(t, pool, `INSERT INTO environment_file_writes(id,environment_id,device_id,request_sha256) VALUES($1,$2,$3,$4)`, uuid.NewString(), owner.EnvironmentID, owner.DeviceID, strings.Repeat("a", 64))
 			}
@@ -188,7 +188,7 @@ func TestRuntimeSuspensionWakeDoesNotLoseNewerWork(t *testing.T) {
 	if _, err := deploymentExecution(t, w).CheckRunning(t.Context(), owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sessionAdapter(s).GetSession(t.Context(), owner.TenantID, owner.SessionID); err != nil {
+	if _, err := sessionAdapter(s).GetSession(t.Context(), owner.TenantID, owner.AttachedSessionID); err != nil {
 		t.Fatal(err)
 	}
 	quiet, err := deploymentStore(w).Activity(t.Context(), owner.ID)
@@ -252,14 +252,14 @@ func TestRuntimeSuspensionRetentionAndDeletedSession(t *testing.T) {
 	if _, err := deploymentExecution(t, w).BeginRestore(t.Context(), retained, sandbox.CheckpointCompatibility{ArtifactDomain: "fixture-store", ExecutionClass: "fixture-runtime"}, json.RawMessage(`{}`)); !errors.Is(err, deployment.ErrAllocationConflict) {
 		t.Fatal("expired snapshot restored from stale observation", err)
 	}
-	if err := sessionService(t, s).DeleteSession(t.Context(), sessions.DeleteSessionCommand{TenantID: owner.TenantID, SessionID: owner.SessionID}); err != nil {
+	if err := sessionService(t, s).DeleteSession(t.Context(), sessions.DeleteSessionCommand{TenantID: owner.TenantID, SessionID: owner.AttachedSessionID}); err != nil {
 		t.Fatal(err)
 	}
 	if err := deploymentService(t, s).TouchActivity(t.Context(), owner.TenantID, owner.EnvironmentID); !errors.Is(err, sessions.ErrNotFound) {
 		t.Fatal(err)
 	}
 	deleted, err := deploymentStore(s).EnvironmentAllocation(t.Context(), deployment.AllocationKey{TenantID: owner.TenantID, EnvironmentID: owner.EnvironmentID})
-	if err != nil || !deleted.SessionDeleted || deleted.ComputeWakeRequested {
+	if err != nil || !deleted.Ended || deleted.ComputeWakeRequested {
 		t.Fatal("deleted session was woken", deleted, err)
 	}
 	if _, err := deploymentExecution(t, w).BeginRestore(t.Context(), deleted, sandbox.CheckpointCompatibility{ArtifactDomain: "fixture-store", ExecutionClass: "fixture-runtime"}, json.RawMessage(`{}`)); !errors.Is(err, sessions.ErrNotFound) {
@@ -313,7 +313,7 @@ func TestRuntimeSuspensionIdleStartsAfterLastCompletion(t *testing.T) {
 	runtimeSuspensionCompleted(t, pool, owner)
 	runtimeSuspensionSQL(t, pool, `UPDATE runtime_allocations SET compute_activity_at=clock_timestamp()-interval '2 hours',compute_phase_changed_at=clock_timestamp()-interval '2 hours' WHERE id=$1`, owner.ID)
 	before := runtimeDatabaseTime(t, s)
-	id, _ := parseID(owner.SessionID)
+	id, _ := parseID(owner.AttachedSessionID)
 	if err := s.queries.RecordRuntimeTerminalActivity(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -395,14 +395,14 @@ func TestRuntimeSuspensionRechecksCompletionAgainstIdleTimeout(t *testing.T) {
 				runtimeSuspensionSQL(t, pool, `UPDATE turns SET completed_at=clock_timestamp() WHERE id=$1`, turn)
 			case "subagent":
 				child := uuid.NewString()
-				runtimeSuspensionSQL(t, pool, `INSERT INTO turn_events(session_id,turn_id,ordinal,kind,payload) VALUES($1,$2,1,'subagent','{}')`, owner.SessionID, turn)
-				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_identities(id,session_id,device_id,engine,native_id,parent_native_id,native_created_at,first_turn_id,first_event_ordinal) VALUES($1,$2,$3,'codex','child','root',1,$4,1)`, child, owner.SessionID, owner.DeviceID, turn)
-				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_turns(id,session_id,subagent_id,native_id,status,created_at,completed_at) VALUES($1,$2,$3,'child-turn','completed',clock_timestamp()-interval '10 minutes',clock_timestamp())`, uuid.NewString(), owner.SessionID, child)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO turn_events(session_id,turn_id,ordinal,kind,payload) VALUES($1,$2,1,'subagent','{}')`, owner.AttachedSessionID, turn)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_identities(id,session_id,device_id,engine,native_id,parent_native_id,native_created_at,first_turn_id,first_event_ordinal) VALUES($1,$2,$3,'codex','child','root',1,$4,1)`, child, owner.AttachedSessionID, owner.DeviceID, turn)
+				runtimeSuspensionSQL(t, pool, `INSERT INTO subagent_turns(id,session_id,subagent_id,native_id,status,created_at,completed_at) VALUES($1,$2,$3,'child-turn','completed',clock_timestamp()-interval '10 minutes',clock_timestamp())`, uuid.NewString(), owner.AttachedSessionID, child)
 			default:
 				runtimeSuspensionSQL(t, pool, `INSERT INTO environment_file_writes(id,environment_id,device_id,request_sha256,state,created_at,settled_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()-interval '10 minutes',clock_timestamp())`, uuid.NewString(), owner.EnvironmentID, owner.DeviceID, strings.Repeat("a", 64), strings.TrimPrefix(kind, "file_"))
 			}
 			if kind == "root" || kind == "subagent" {
-				id, _ := parseID(owner.SessionID)
+				id, _ := parseID(owner.AttachedSessionID)
 				if err := s.queries.RecordRuntimeTerminalActivity(t.Context(), id); err != nil {
 					t.Fatal(err)
 				}
@@ -456,7 +456,7 @@ func TestRuntimeComputePhaseChangedAt(t *testing.T) {
 	}
 }
 
-// The node allocation list reports the phase time, and null when it is unknown.
+// The node allocation list reports the attached Session and the phase time, each null when absent.
 func TestRuntimeComputePhaseChangedAtInNodeAllocations(t *testing.T) {
 	s, w, d := managerFixture(t, 1, 4)
 	tenant := uuid.NewString()
@@ -485,6 +485,13 @@ func TestRuntimeComputePhaseChangedAtInNodeAllocations(t *testing.T) {
 	runtimeSuspensionSQL(t, s.pool, "UPDATE runtime_allocations SET compute_phase_changed_at=NULL WHERE id=$1", allocation.ID)
 	if encoded, _ := json.Marshal(listed()); !strings.Contains(string(encoded), `"compute_phase_changed_at":null`) {
 		t.Fatal("an unknown phase time was not null", string(encoded))
+	}
+	if got := listed().SessionID; got == nil || *got != session.ID {
+		t.Fatal("the attached Session was not reported", got)
+	}
+	runtimeSuspensionSQL(t, s.pool, "UPDATE sessions SET deleted_at=clock_timestamp() WHERE id=$1", session.ID)
+	if encoded, _ := json.Marshal(listed()); !strings.Contains(string(encoded), `"session_id":null`) {
+		t.Fatal("a deleted Session was reported", string(encoded))
 	}
 }
 

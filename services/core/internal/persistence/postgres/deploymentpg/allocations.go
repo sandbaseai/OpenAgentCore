@@ -17,15 +17,16 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 )
 
-// allocation converts a stored allocation with the facts of its Session.
-func allocation(row sqlc.RuntimeAllocation, session, tenant pgtype.UUID, deleted pgtype.Timestamptz, expired bool) deployment.Allocation {
+// allocation converts a stored allocation with the facts of its Environment:
+// its tenant, attached Session, if any, and whether it has ended.
+func allocation(row sqlc.RuntimeAllocation, session, tenant pgtype.UUID, ended, expired bool) deployment.Allocation {
 	return deployment.Allocation{
 		DeploymentGeneration: uint64(row.DeploymentGeneration.Int64), NodeID: uuidString(row.NodeID), ObservationError: row.ObservationError,
 		ComputePhase: row.ComputePhase, ComputeRevision: row.ComputeRevision, ComputeState: row.ComputeState,
 		ComputeActivityAt: row.ComputeActivityAt.Time, ComputeWakeRequested: row.ComputeWakeRequested, ComputeRetainedUntil: timestamp(row.ComputeRetainedUntil),
-		ID: uuidString(row.ID), EnvironmentID: uuidString(row.EnvironmentID), SessionID: uuidString(session), TenantID: uuidString(tenant),
+		ID: uuidString(row.ID), EnvironmentID: uuidString(row.EnvironmentID), AttachedSessionID: uuidString(session), TenantID: uuidString(tenant),
 		DeviceID: uuidString(row.DeviceID), ProviderKey: uuidString(row.ProviderKey), State: row.State, CreateSettled: row.CreateSettled,
-		SessionDeleted: deleted.Valid, Expired: expired, CreatedAt: row.CreatedAt.Time,
+		Ended: ended, Expired: expired, CreatedAt: row.CreatedAt.Time,
 	}
 }
 
@@ -40,7 +41,7 @@ func findAllocation(ctx context.Context, q *sqlc.Queries, tenant, environment pg
 	if err != nil {
 		return deployment.Allocation{}, false, err
 	}
-	return allocation(row.RuntimeAllocation, row.SessionID, row.TenantID, row.DeletedAt, row.Expired), true, nil
+	return allocation(row.RuntimeAllocation, row.AttachedSessionID, row.TenantID, row.Ended, row.Expired), true, nil
 }
 
 func allocationKey(key deployment.AllocationKey) (pgtype.UUID, pgtype.UUID, error) {
@@ -75,25 +76,9 @@ func (e *Execution) WithReservation(ctx context.Context, key deployment.Allocati
 	if err != nil {
 		return err
 	}
-	return translate(e.lease.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := sqlc.New(tx)
-		owned, err := q.GetEnvironment(ctx, sqlc.GetEnvironmentParams{TenantID: tenant, ID: environment})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return sessions.ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		session := owned.Environment.SessionID
-		locked, err := sessionpg.LockSession(ctx, q, tenant, session)
-		if err != nil {
-			return err
-		}
+	return translate(sessionpg.WithEnvironment(ctx, e.lease, tenant, environment, func(ctx context.Context, q *sqlc.Queries, locked sessions.LockedSession, session pgtype.UUID) error {
 		t := &reservationTx{SessionTx: sessionpg.BindSession(q, tenant, session), ctx: ctx, q: q, tenant: tenant, environment: environment, session: session}
-		if err := apply(locked, t); err != nil {
-			return err
-		}
-		return sessionpg.PruneChanges(ctx, q, session)
+		return apply(locked, t)
 	}))
 }
 
@@ -107,30 +92,27 @@ func (e *Execution) WithAllocationCleanup(ctx context.Context, key deployment.Al
 	})
 }
 
-// withAllocation locks the Session that owns the Environment's allocation,
-// deleted or not, runs apply and prunes the Session's journal.
+// withAllocation locks the Environment of the allocation and its attached
+// Session, ended or not, runs apply and prunes the Session's journal.
 func (e *Execution) withAllocation(ctx context.Context, key deployment.AllocationKey, apply func(*allocationTx) error) error {
 	tenant, environment, err := allocationKey(key)
 	if err != nil {
 		return err
 	}
-	return translate(e.lease.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := sqlc.New(tx)
-		row, err := q.GetLatestRuntimeAllocation(ctx, sqlc.GetLatestRuntimeAllocationParams{TenantID: tenant, EnvironmentID: environment})
-		if errors.Is(err, pgx.ErrNoRows) {
+	return translate(sessionpg.WithEnvironment(ctx, e.lease, tenant, environment, func(ctx context.Context, q *sqlc.Queries, _ sessions.LockedSession, session pgtype.UUID) error {
+		if _, found, err := findAllocation(ctx, q, tenant, environment); err != nil {
+			return err
+		} else if !found {
 			return deployment.ErrNotFound
 		}
-		if err != nil {
-			return err
-		}
-		if _, err := sessionpg.LockSession(ctx, q, row.TenantID, row.SessionID); err != nil {
-			return err
-		}
-		if err := apply(&allocationTx{ctx: ctx, q: q, tenant: tenant, environment: environment, session: row.SessionID}); err != nil {
-			return err
-		}
-		return sessionpg.PruneChanges(ctx, q, row.SessionID)
+		return apply(&allocationTx{ctx: ctx, q: q, tenant: tenant, environment: environment, session: session})
 	}))
+}
+
+func (e *Execution) ReleaseInactivePlacements(ctx context.Context) error {
+	return e.lease.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return sqlc.New(tx).ReleaseInactiveRuntimePlacements(ctx)
+	})
 }
 
 func (e *Execution) ClearWake(ctx context.Context, allocationID string, observed time.Time) error {
@@ -148,19 +130,9 @@ func (s *Store) WithActivity(ctx context.Context, key deployment.AllocationKey, 
 	if err != nil {
 		return err
 	}
-	return translate(s.pool.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := sqlc.New(tx)
-		owned, err := q.GetEnvironment(ctx, sqlc.GetEnvironmentParams{TenantID: tenant, ID: environment})
-		if errors.Is(err, pgx.ErrNoRows) {
+	return translate(sessionpg.WithEnvironment(ctx, s.pool, tenant, environment, func(ctx context.Context, q *sqlc.Queries, locked sessions.LockedSession, _ pgtype.UUID) error {
+		if locked.Deleted {
 			return sessions.ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		session := owned.Environment.SessionID
-		locked, err := sessionpg.LockSession(ctx, q, tenant, session)
-		if err != nil {
-			return err
 		}
 		touch := activityTx(func() error {
 			retained := pgtype.UUID{}
@@ -195,10 +167,7 @@ func (s *Store) WithActivity(ctx context.Context, key deployment.AllocationKey, 
 			}
 			return q.TouchRuntimeActivity(ctx, sqlc.TouchRuntimeActivityParams{TenantID: tenant, EnvironmentID: environment, RetainedID: retained})
 		})
-		if err := apply(locked, touch); err != nil {
-			return err
-		}
-		return sessionpg.PruneChanges(ctx, q, session)
+		return apply(locked, touch)
 	}))
 }
 
@@ -213,6 +182,20 @@ type reservationTx struct {
 	ctx                          context.Context
 	q                            *sqlc.Queries
 	tenant, environment, session pgtype.UUID
+}
+
+// LoadEnvironment and LoadBoundDevice read by Environment: a standalone
+// Environment reserves compute with no Session.
+func (t *reservationTx) LoadEnvironment(ctx context.Context) (sessions.Environment, error) {
+	return sessionpg.LoadEnvironment(ctx, t.q, uuidString(t.tenant), uuidString(t.environment))
+}
+
+func (t *reservationTx) LoadBoundDevice(ctx context.Context) (bool, error) {
+	_, err := t.q.GetEnvironmentDevice(ctx, sqlc.GetEnvironmentDeviceParams{TenantID: t.tenant, EnvironmentID: t.environment})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (t *reservationTx) FindAllocation() (deployment.Allocation, bool, error) {
@@ -247,6 +230,10 @@ func (t *reservationTx) LoadReserved() (placement.Reserved, error) {
 	return reserved, err
 }
 
+func (t *reservationTx) LoadPlacementDemandLapsed() (bool, error) {
+	return t.q.IsPlacementDemandLapsed(t.ctx, t.environment)
+}
+
 func (t *reservationTx) CanReplaceAllocation() (bool, error) {
 	current, found, err := t.FindAllocation()
 	if err != nil || !found {
@@ -273,7 +260,7 @@ func (t *reservationTx) ReservePlacement(p placement.Placement) error {
 		return err
 	}
 	if reserved.NodeID == "" {
-		return placementpg.ReservePlacement(t.ctx, t.q, t.session, p)
+		return placementpg.ReservePlacement(t.ctx, t.q, t.environment, p)
 	}
 	node, err := parseID(p.NodeID)
 	if err != nil {
@@ -312,7 +299,7 @@ func (t *reservationTx) InsertAllocation(a deployment.NewAllocation) (deployment
 	if err != nil {
 		return deployment.Allocation{}, err
 	}
-	return allocation(row, t.session, t.tenant, pgtype.Timestamptz{}, false), nil
+	return allocation(row, t.session, t.tenant, false, false), nil
 }
 
 // allocationTx is one allocation change in the transaction that locked the
@@ -331,15 +318,15 @@ func (t *allocationTx) LoadAllocation() (deployment.Allocation, error) {
 	return current, err
 }
 
-func (t *allocationTx) LoadSessionDevice() (deployment.SessionDevice, bool, error) {
-	row, err := t.q.GetSessionDevice(t.ctx, sqlc.GetSessionDeviceParams{TenantID: t.tenant, ID: t.session})
+func (t *allocationTx) LoadEnvironmentDevice() (deployment.EnvironmentDevice, bool, error) {
+	row, err := t.q.GetEnvironmentDevice(t.ctx, sqlc.GetEnvironmentDeviceParams{TenantID: t.tenant, EnvironmentID: t.environment})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return deployment.SessionDevice{}, false, nil
+		return deployment.EnvironmentDevice{}, false, nil
 	}
 	if err != nil {
-		return deployment.SessionDevice{}, false, err
+		return deployment.EnvironmentDevice{}, false, err
 	}
-	return deployment.SessionDevice{ID: uuidString(row.ID), EnvironmentID: uuidString(row.EnvironmentID)}, true, nil
+	return deployment.EnvironmentDevice{ID: uuidString(row.ID), EnvironmentID: uuidString(row.EnvironmentID)}, true, nil
 }
 
 func (t *allocationTx) LoadActivity(current deployment.Allocation) (deployment.Activity, error) {
@@ -429,9 +416,7 @@ func (t *allocationTx) change(current deployment.Allocation, write func(context.
 	if err != nil {
 		return deployment.Allocation{}, err
 	}
-	changed := allocation(row, t.session, t.tenant, pgtype.Timestamptz{}, current.Expired)
-	changed.SessionDeleted = current.SessionDeleted
-	return changed, nil
+	return allocation(row, t.session, t.tenant, current.Ended, current.Expired), nil
 }
 
 // cleanupTx is one allocation cleanup, with the owning Session's cancellation
@@ -449,6 +434,12 @@ func (t *allocationTx) CanRetainEnvironment(current deployment.Allocation) (bool
 	return t.q.CanRetainRuntimeEnvironment(t.ctx, id)
 }
 
+// LoadEnvironment reads the allocation's Environment, which has no attached
+// Session while it is standalone and idle.
+func (t *cleanupTx) LoadEnvironment(ctx context.Context) (sessions.Environment, error) {
+	return sessionpg.LoadEnvironment(ctx, t.q, uuidString(t.tenant), uuidString(t.environment))
+}
+
 func (t *cleanupTx) RevokeDevice(current deployment.Allocation) error {
 	device, err := parseID(current.DeviceID)
 	if err != nil {
@@ -458,8 +449,14 @@ func (t *cleanupTx) RevokeDevice(current deployment.Allocation) error {
 	return err
 }
 
+// RequestCleanup is the one commit that removes an allocation's compute, so it
+// is also where an unattached standalone Environment ends.
 func (t *cleanupTx) RequestCleanup(current deployment.Allocation) (deployment.Allocation, error) {
-	return t.change(current, t.q.RequestRuntimeCleanup)
+	requested, err := t.change(current, t.q.RequestRuntimeCleanup)
+	if err != nil {
+		return deployment.Allocation{}, err
+	}
+	return requested, t.q.EndUnattachedStandaloneEnvironment(t.ctx, t.environment)
 }
 
 func loadActivity(ctx context.Context, q *sqlc.Queries, id pgtype.UUID) (deployment.Activity, error) {
@@ -496,7 +493,7 @@ func (s *Store) CredentialAllocations(ctx context.Context, after string) ([]depl
 	}
 	result := make([]deployment.Allocation, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, allocation(row.RuntimeAllocation, row.SessionID, row.TenantID, row.DeletedAt, row.Expired))
+		result = append(result, allocation(row.RuntimeAllocation, row.AttachedSessionID, row.TenantID, row.Ended, row.Expired))
 	}
 	return result, nil
 }
@@ -541,9 +538,13 @@ func (s *Store) NodeAllocations(ctx context.Context, nodeID string) ([]deploymen
 	}
 	result := make([]deployment.NodeAllocation, 0, len(rows))
 	for _, a := range rows {
+		var session *string
+		if a.AttachedSessionID.Valid {
+			session = new(uuidString(a.AttachedSessionID))
+		}
 		result = append(result, deployment.NodeAllocation{
 			DeploymentGeneration: uint64(a.DeploymentGeneration.Int64), Diagnostic: a.ObservationError, ID: uuidString(a.ID), NodeID: uuidString(a.NodeID),
-			TenantID: uuidString(a.TenantID), SessionID: uuidString(a.SessionID), EnvironmentID: uuidString(a.EnvironmentID), State: a.State,
+			TenantID: uuidString(a.TenantID), SessionID: session, EnvironmentID: uuidString(a.EnvironmentID), State: a.State,
 			ComputePhase: a.ComputePhase, ComputePhaseChangedAt: timestamp(a.ComputePhaseChangedAt), Initialization: a.Initialization, CreatedAt: a.CreatedAt.Time,
 		})
 	}
@@ -602,7 +603,7 @@ func (s *Store) LifecycleAllocations(ctx context.Context, nodeID, after string) 
 	}
 	result := make([]deployment.Allocation, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, allocation(row.RuntimeAllocation, row.SessionID, row.TenantID, row.DeletedAt, row.Expired))
+		result = append(result, allocation(row.RuntimeAllocation, row.AttachedSessionID, row.TenantID, row.Ended, row.Expired))
 	}
 	return result, nil
 }
@@ -645,6 +646,17 @@ func (s *Store) PlacementDemand(ctx context.Context, after deployment.PlacementD
 	ctx, cancel := context.WithTimeout(ctx, pgunit.ExecutionTimeout)
 	defer cancel()
 	return loadPlacementDemand(ctx, s.pool.Queries(), after)
+}
+
+// PlacementDemandLapsed is the check's own statement: a plain id predicate keeps its index plan under a cached generic plan.
+func (s *Store) PlacementDemandLapsed(ctx context.Context, key deployment.AllocationKey) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, pgunit.ExecutionTimeout)
+	defer cancel()
+	_, environment, err := allocationKey(key)
+	if err != nil {
+		return false, err
+	}
+	return s.pool.Queries().IsPlacementDemandLapsed(ctx, environment)
 }
 
 func (s *Store) LifecyclePlacement(ctx context.Context, key deployment.AllocationKey) (deployment.LifecyclePlacement, error) {

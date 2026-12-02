@@ -7,7 +7,7 @@ test("shows each node's retained limit and elapsed phase time without inventing 
   await page.route("**/core/v1/sandbox/deployment", async (route) => {
     const response = await route.fetch();
     const deployment = await response.json();
-    await route.fulfill({ response, json: { ...deployment, provider: "microsandbox", suspension: { idle_seconds: 300, retention_seconds: 86400 }, specification: { ...deployment.specification, resources: { ...deployment.specification.resources, root_disk_mib: 8192 } } } });
+    await route.fulfill({ response, json: { ...deployment, provider: "microsandbox", suspension: { retention_seconds: 86400 }, specification: { ...deployment.specification, resources: { ...deployment.specification.resources, root_disk_mib: 8192 } } } });
   });
   await page.route("**/core/v1/sandbox/nodes", async (route) => {
     const response = await route.fetch();
@@ -37,19 +37,13 @@ test("shows each node's retained limit and elapsed phase time without inventing 
   await page.screenshot({ path: testInfo.outputPath("sandbox-metrics-zh.png"), fullPage: true });
 });
 
-test("hides the retained limit when the provider declares no suspension support", async ({ page, request }) => {
-  await openConsole(page, request, "nodes");
-  await expect(page.getByRole("table", { name: "Sandbox nodes" })).toBeVisible();
-  await expect(page.getByRole("columnheader", { name: "Retained / limit" })).toHaveCount(0);
-});
-
 
 test("edits deployment idle time without changing generation", async ({ page, request }) => {
   // Settings shows the deployment only; Nodes reads the node inventory.
   const nodeReads: string[] = [];
   page.on("request", (sent) => { if (new URL(sent.url()).pathname.startsWith("/core/v1/sandbox/nodes")) nodeReads.push(sent.url()); });
   await openConsole(page, request, "settings?id=sandbox");
-  const deployment = await setDeployment(request, { suspension: { idle_seconds: 300, retention_seconds: 86400 } });
+  const deployment = await setDeployment(request, { idle_seconds: 300, suspension: { retention_seconds: 86400 } });
   await setDeployment(request, { provider: "microsandbox", specification: { ...deployment.specification!, resources: { ...deployment.specification!.resources, root_disk_mib: 8192 } } });
   await page.getByRole("button", { name: "Refresh sandbox state" }).click();
   const area = page.getByRole("region", { name: "Automatic suspension" });
@@ -63,10 +57,34 @@ test("edits deployment idle time without changing generation", async ({ page, re
   await area.getByRole("button", { name: "Save", exact: true }).click();
   const saved = await (await response).json();
   expect(saved.generation).toBe(deployment.generation);
-  expect(saved.suspension).toEqual({ idle_seconds: 60, retention_seconds: 86400 });
+  expect(saved.idle_seconds).toBe(60);
+  expect(saved.suspension).toEqual({ retention_seconds: 86400 });
   await expect(idle).toHaveValue("60");
   await page.reload();
   await expect(idle).toHaveValue("60");
   expect((await writes(request)).filter((write) => write === "PATCH /core/v1/sandbox/deployment")).toHaveLength(1);
   expect(nodeReads).toEqual([]);
+});
+
+test("edits the sandbox network cap for new sandboxes", async ({ page, request }) => {
+  await openConsole(page, request, "settings?id=sandbox");
+  const area = page.getByRole("region", { name: "Network" });
+  const domains = area.getByLabel("Extra allowed domains");
+  await expect(area.getByRole("switch", { name: "Allow public internet" })).toBeChecked();
+  await domains.fill("Git.example.com\n*.com");
+  await expect(area.getByText("*.com is not a valid host name.")).toBeVisible();
+  await expect(area.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await domains.fill("gitlab.example.com\n*.corp.example");
+  await area.getByRole("switch", { name: "Allow public internet" }).uncheck();
+  const response = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/sandbox/deployment"));
+  await area.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await response).request().postDataJSON().network).toEqual({ public: false, domains: ["gitlab.example.com", "*.corp.example"] });
+  await expect(page.getByText("New sandboxes will run with this policy")).toBeVisible();
+});
+
+test("greys out private domains where the provider cannot reach a private network", async ({ page, request }) => {
+  await openConsole(page, request, "settings?id=sandbox", { sandbox: "e2b" });
+  const area = page.getByRole("region", { name: "Network" });
+  await expect(area.getByLabel("Extra allowed domains")).toBeDisabled();
+  await expect(area.getByRole("switch", { name: "Allow public internet" })).toBeEnabled();
 });

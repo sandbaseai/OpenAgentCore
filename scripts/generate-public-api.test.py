@@ -37,7 +37,7 @@ class PublicAPITests(unittest.TestCase):
         extensions = [p for p, item in self.public['paths'].items() if item.get('get', {}).get('x-agents-core-extension')]
         self.assertEqual(sorted(extensions), ['/agents/sessions/{session_id}/diagnostics', '/agents/sessions/{session_id}/input-receipts', '/agents/sessions/{session_id}/turns/{turn_id}/diagnostics'])
         routes = json.loads((generator.CONTRACT / 'upstream-routes.json').read_text())['routes']
-        self.assertEqual(len(routes), 58)
+        self.assertEqual(len(routes), 73)
         self.assertTrue(all('/diagnostics' not in p for p in routes))
         schemas = self.public['components']['schemas']
         self.assertEqual(set(schemas['v1.ExecutionDiagnostic']['properties']), {'code', 'source', 'failed_at'})
@@ -53,7 +53,7 @@ class PublicAPITests(unittest.TestCase):
         states = schemas['v1.InputReceiptStatus']['enum']
         self.assertEqual(set(states), {'admitted', 'pending', 'failed', 'absent'})
         inventory = json.loads((generator.CONTRACT / 'upstream-routes.json').read_text())
-        self.assertEqual(len(inventory['routes']), 58)
+        self.assertEqual(len(inventory['routes']), 73)
         self.assertFalse(any('input-receipts' in route for route in inventory['routes']))
 
     def test_union_and_nullable_fields_keep_the_official_schema(self):
@@ -90,7 +90,7 @@ class PublicAPITests(unittest.TestCase):
         schemas['ServiceTierParam']['enum'].append('future_tier')
         generated = generator.request_shapes(source, generator.extension_owners(self.bindings)).decode()
         self.assertIn('{"future_field", shape{kind: stringValue}}', generated)
-        self.assertEqual(generated.count('"future_tier"'), 3)
+        self.assertEqual(generated.count('"future_tier"'), 4)
 
     def test_open_request_objects_are_rejected(self):
         source = copy.deepcopy(self.source)

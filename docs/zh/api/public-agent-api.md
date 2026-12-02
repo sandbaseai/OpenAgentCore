@@ -1,7 +1,7 @@
 ---
 title: "Agents API 指南"
 source: docs/api/public-agent-api.md
-source_hash: 9498dab03fc10e0a159573307bf2bf453c802f1a85a802ef1c6fd47f02f901ea
+source_hash: 6b3dcb6687236899354c27b84c4373627178ea5beb0b05a5b16b455ffa574d97
 ---
 
 Core 在 `/v1` 提供 OpenAI Agents API。本指南用官方 OpenAI SDK 和普通 HTTP 两种方式演示每项常见任务，并说明 Core 与 OpenAI 的差异。如果尚未启动过 Session，请先阅读[运行第一个 Session](../getting-started/quickstart.md)。
@@ -18,7 +18,7 @@ read -rs OPENAI_API_KEY && export OPENAI_API_KEY
 **SDK。** 使用固定版本：
 
 ```sh
-pip install openai==3.13.0
+pip install openai==3.45.0
 ```
 
 ```python
@@ -46,13 +46,15 @@ agents /agents
 | 资源 | 路径 | 用途 |
 | --- | --- | --- |
 | [Agents](#agents) | `/agents` | 可复用配置：模型、指令、工具和 Harness |
-| [Sessions](#sessions) | `/agents/sessions` | 一次 Agent 对话及其独立的 Environment |
+| [Sessions](#sessions) | `/agents/sessions` | 一次 Agent 对话及其 Environment，自有的或挂载的[独立 Environment](../../../contracts/agents-api/zh/environments.md#standalone-environments) |
 | [输入事件](#send-input) | `/agents/sessions/{id}/events`（POST） | 消息、取消和工具结果 |
 | [事件流](#stream-events) | `/agents/sessions/{id}/events`（GET） | 实时的服务器发送事件 |
 | [Turns 和 Items](#turns-and-items) | `/agents/sessions/{id}/turns`、`/items` | 持久化历史 |
 | [Files](#files) | `/files`、`/agents/environments/{id}/files`、`/agents/sessions/{id}/artifacts` | 上传内容、工作区文件和输出 |
 | [Skills](#skills) | `/skills` | 带版本的能力捆绑包 |
+| [Environments](#prewarm-an-environment) | `/agents/environments` | 供 Session 挂载的已准备工作区 |
 | [Environment 模板](#environment-templates) | `/agents/environments/templates` | 可复用的工作区设置 |
+| [Automations](#automations) | `/agents/automations` | 按计划创建 Session 或发送指令 |
 | [Vaults](#vaults) | `/vaults` | MCP 服务器的只写凭据 |
 | Subagents | `/agents/sessions/{id}/subagents` | 只读的子任务；请参阅 [子 Agent](../../../contracts/agents-api/zh/subagents.md) |
 
@@ -67,6 +69,7 @@ Core 保留固定版本 SDK 的全部路由，完整列表见 [upstream-routes.j
 | 停止当前 Turn，或在响应丢失后恢复 | [取消](#cancel)、[幂等性](#idempotency) |
 | 从 Agent 调用你自己的代码 | [函数工具](#function-tools) |
 | 为 Agent 提供 Skills、软件包、文件和设置命令 | [Skills](#skills)、[Environment 模板](#environment-templates) |
+| 按计划启动 Session 或发送指令 | [Automations](#automations) |
 | 连接需要凭据的 MCP 服务器 | [Vaults](#vaults) 和 [执行工具](../../../contracts/agents-api/zh/execution-tools.md) |
 | 在自己的计算机上使用 Skill 或 Plugin 目录 | [本地能力目录](../getting-started/self-hosted.md#local-capability-directories) |
 | 将文件放入工作区，或下载 Agent 生成的内容 | [Files](#files) |
@@ -108,7 +111,7 @@ agents "/agents/sessions?limit=100&after=$LAST_ID"
 
 ### 幂等性 {#idempotency}
 
-创建 Session 或发送输入时，请发送 `Idempotency-Key`（最长 128 字节）。使用相同密钥和正文重试时，会返回原始结果，而不会重复执行工作。相同密钥搭配不同正文会失败，并返回 409 `idempotency_conflict`。
+创建 Session 或发送输入时，请发送 `Idempotency-Key`（1–256 字节）。使用相同密钥和正文重试时，会返回原始结果，而不会重复执行工作。相同密钥搭配不同正文会失败，并返回 409 `idempotency_conflict`。
 
 ```python
 import uuid
@@ -130,7 +133,7 @@ client.beta.agents.sessions.create(environment=..., extra_headers={"Idempotency-
 
 | 状态 | 常见代码 | 含义 |
 | --- | --- | --- |
-| 400 | `invalid_request_error`、`invalid_beta`、`model_provider_required`、`unsupported_or_invalid_configuration` | 修正请求。`invalid_beta` 表示 `OpenAI-Beta` 请求头缺失或错误 |
+| 400 | `invalid_request_error`、`invalid_beta`、`model_provider_required`、`model_provider_unreachable`、`unsupported_or_invalid_configuration` | 修正请求。`invalid_beta` 表示 `OpenAI-Beta` 请求头缺失或错误 |
 | 401 | `invalid_api_key` 或无代码 | 密钥错误或缺失，或者使用了其他命名空间中的密钥 |
 | 404 | Beta 路由返回 `not_found_error` | 对象不存在，或属于其他项目。这两种情况看起来完全相同 |
 | 405 | `unsupported_operation` | Core 不支持此操作 |
@@ -212,7 +215,7 @@ agents "/agents" -d '{
 
 ## Sessions {#sessions}
 
-Session 是一次使用固定配置并拥有独立 Environment 的对话。
+Session 是一次使用固定配置的对话，拥有自有的 Environment，或挂载一个[独立 Environment](../../../contracts/agents-api/zh/environments.md#standalone-environments)。
 
 ### 创建 Session {#create-a-session}
 
@@ -259,7 +262,7 @@ agents "/agents/sessions" -H "Idempotency-Key: $(uuidgen)" -d '{
 
 | `environment.type` | 运行位置 | 备注 |
 | --- | --- | --- |
-| `openai_hosted` | Core 在某个节点或 E2B 上创建的沙箱；容量由管理员提供 | 可选 `network`、`packages`、`files`、`skills`、`plugins`、`env`、`capability_directories`、`setup_commands`，也可指定模板 |
+| `openai_hosted` | Core 在某个节点、E2B 或 OpenSandbox 上创建的沙箱；容量由管理员提供 | 可选 `network`、`packages`、`files`、`skills`、`plugins`、`env`、`capability_directories`、`setup_commands`，也可指定模板 |
 | `self_hosted` | 你自己的 Linux、macOS 或 Windows 计算机 | 要求提供绝对路径 `workspace_directory`。Skills、软件包、文件或模板应放在 `x_agents_core.environment` 中。响应会在 `x_agents_core.installation` 中携带安装命令；请参阅 [运行自托管 Session](../getting-started/self-hosted.md)。Session 会自带自己的 `model_provider` |
 | `none` | 由操作员注册的设备连接，无工作区 | `input` 为必填。模型来自安装的默认配置；如果未配置默认模型，则来自设备 |
 
@@ -534,10 +537,9 @@ curl "$OPENAI_BASE_URL/skills" -H "Authorization: Bearer $OPENAI_API_KEY" -F fil
 :::
 
 - 不需要 Beta 请求头。每个 Environment 最多可选择 50 个 Skills；每个归档压缩后最大为 5 MiB，展开后最大为 20 MiB。
-- SDK 3.13.0 会上传内容中丢弃唯一的 ZIP 文件；上传 ZIP 时请使用 HTTP。
 - 可通过 Session 的 `environment.skills` 或[模板](#environment-templates)为其附加 Skills。
 
-详细信息请参阅 [文件与 Skill](../../../contracts/agents-api/zh/source-files.md)。Session 会在准备期间一次性安装其 Skills、Plugins 和软件包；之后编辑源文件不会影响正在运行的 Session。准备错误会在任何工作开始前导致 Session 失败：请修复原因，而不是在新 Session 中重试。
+详细信息请参阅 [文件与 Skill](../../../contracts/agents-api/zh/source-files.md)。Session 会在初始化期间一次性安装其 Skills、Plugins 和软件包；之后编辑源文件不会影响正在运行的 Session。准备错误会在任何工作开始前导致 Session 失败：请修复原因，而不是在新 Session 中重试。
 
 ## Environment 模板 {#environment-templates}
 
@@ -559,6 +561,52 @@ template = client.beta.agents.environments.templates.create(
 | `files`、`skills`、`plugins` | 初始内容。最多 50 个文件，内联数据总计最多 10 MiB |
 
 Session 启动时会冻结模板。详细信息请参阅 [Environment 模板](../../../contracts/agents-api/zh/environments.md#templates)。
+
+## 预热 Environment {#prewarm-an-environment}
+
+在创建 Session 之前先创建 Environment，使工作区在 Session 启动时已初始化。它接受 Session 的 `environment` 和同样的模板。用 `environment_id` 挂载 Session；该 Session 被删除后，下一个 Session 即可挂载：
+
+::: code-group
+
+```python [Python]
+env = client.beta.agents.environments.create(
+    environment={"type": "openai_hosted", "environment_template_id": template.id},
+)
+session = client.beta.agents.sessions.create(
+    environment={"type": "openai_hosted", "environment_id": env.id},
+    agent_id=agent.id,
+    input="Summarize the data in /workspace.",
+)
+```
+
+```sh [curl]
+agents /agents/environments -d "{\"environment\": {\"type\": \"openai_hosted\", \"environment_template_id\": \"$TEMPLATE_ID\"}}"
+agents /agents/sessions -d "{\"environment\": {\"type\": \"openai_hosted\", \"environment_id\": \"$ENVIRONMENT_ID\"}, \"agent_id\": \"$AGENT_ID\", \"input\": \"Summarize the data in /workspace.\"}"
+```
+
+:::
+
+未挂载的 Environment 会过期，因此应在使用前不久预热。状态、文件和生命周期见[独立 Environment](../../../contracts/agents-api/zh/environments.md#standalone-environments)。
+
+## Automations {#automations}
+
+```python
+automation = client.beta.agents.automations.create(
+    type="periodic",
+    name="Weekday report",
+    expression="0 9 * * 1-5",
+    timezone="Asia/Shanghai",
+    target={
+        "type": "new_session",
+        "agent_id": agent.id,
+        "environment": {"type": "none"},
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Write the daily report."}]}],
+    },
+)
+invocation = client.beta.agents.automations.invocations.create(automation.id)  # deliver once now
+```
+
+暂停、恢复和删除只会停止或结束计划，不影响 Session。每次投递都是一条 invocation 记录，其 `status` 从 `queued` 变为 `completed` 或 `failed`；`session_id` 是它到达的 Session。详细信息和限制：[Automations](../../../contracts/agents-api/zh/automations.md)。
 
 ## Vaults {#vaults}
 

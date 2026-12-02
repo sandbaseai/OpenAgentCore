@@ -28,6 +28,7 @@ type fakeReservationTx struct {
 	findAllocation          func() (Allocation, bool, error)
 	lockDeployment          func() (placement.Deployment, error)
 	loadReserved            func() (placement.Reserved, error)
+	placementDemandLapsed   func() (bool, error)
 	insertAllocation        func(NewAllocation) (Allocation, error)
 }
 
@@ -73,6 +74,14 @@ func (f *fakeReservationTx) LoadReserved() (placement.Reserved, error) {
 	return f.loadReserved()
 }
 
+// LoadPlacementDemandLapsed answers not lapsed unless a test sets placementDemandLapsed.
+func (f *fakeReservationTx) LoadPlacementDemandLapsed() (bool, error) {
+	if f.placementDemandLapsed == nil {
+		return false, nil
+	}
+	return f.placementDemandLapsed()
+}
+
 func (f *fakeReservationTx) CanReplaceAllocation() (bool, error) {
 	unexpected(f.t, "CanReplaceAllocation")
 	return false, nil
@@ -94,16 +103,16 @@ func (f *fakeReservationTx) InsertAllocation(allocation NewAllocation) (Allocati
 }
 
 type fakeAllocationTx struct {
-	idleSeconds          int64
-	canRetainEnvironment func(Allocation) (bool, error)
-	t                    testing.TB
-	loadActivity         func(Allocation) (Activity, error)
-	loadSuspensionDemand func(Allocation) (SuspensionDemand, error)
-	setCompute           func(Allocation, ComputeChange) (Allocation, error)
-	loadAllocation       func() (Allocation, error)
-	loadSessionDevice    func() (SessionDevice, bool, error)
-	settleCreation       func(Allocation) (Allocation, error)
-	release              func(Allocation) (Allocation, error)
+	idleSeconds           int64
+	canRetainEnvironment  func(Allocation) (bool, error)
+	t                     testing.TB
+	loadActivity          func(Allocation) (Activity, error)
+	loadSuspensionDemand  func(Allocation) (SuspensionDemand, error)
+	setCompute            func(Allocation, ComputeChange) (Allocation, error)
+	loadAllocation        func() (Allocation, error)
+	loadEnvironmentDevice func() (EnvironmentDevice, bool, error)
+	settleCreation        func(Allocation) (Allocation, error)
+	release               func(Allocation) (Allocation, error)
 }
 
 func (f *fakeAllocationTx) LoadAllocation() (Allocation, error) {
@@ -113,11 +122,11 @@ func (f *fakeAllocationTx) LoadAllocation() (Allocation, error) {
 	return f.loadAllocation()
 }
 
-func (f *fakeAllocationTx) LoadSessionDevice() (SessionDevice, bool, error) {
-	if f.loadSessionDevice == nil {
-		unexpected(f.t, "LoadSessionDevice")
+func (f *fakeAllocationTx) LoadEnvironmentDevice() (EnvironmentDevice, bool, error) {
+	if f.loadEnvironmentDevice == nil {
+		unexpected(f.t, "LoadEnvironmentDevice")
 	}
-	return f.loadSessionDevice()
+	return f.loadEnvironmentDevice()
 }
 
 func (f *fakeAllocationTx) LoadActivity(current Allocation) (Activity, error) {
@@ -373,11 +382,11 @@ func TestReserveAllocationReplaysBeforeAdmission(t *testing.T) {
 func TestReserveAllocationAdmitsAndTakesTheReservedNode(t *testing.T) {
 	key := AllocationKey{TenantID: uuid.NewString(), EnvironmentID: uuid.NewString()}
 	installation, node := uuid.NewString(), uuid.NewString()
-	specification, err := json.Marshal(testSpecification("docker"))
+	specification, err := json.Marshal(testSpecification("microsandbox"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	deployment := placement.Deployment{InstallationID: installation, Provider: "docker", Mode: "nodes", Generation: 7, Specification: specification}
+	deployment := placement.Deployment{InstallationID: installation, Provider: "microsandbox", Mode: "nodes", Generation: 7, Specification: specification}
 	fresh := func() *fakeReservationTx {
 		return &fakeReservationTx{t: t, loadEnvironment: hostedEnvironment(key.EnvironmentID),
 			findAllocation: func() (Allocation, bool, error) { return Allocation{}, false, nil },
@@ -437,7 +446,7 @@ func TestAllocationChangesCheckTheOwner(t *testing.T) {
 		t.Fatal("a replaced allocation settled", err)
 	}
 	deleted := owner
-	deleted.SessionDeleted = true
+	deleted.Ended = true
 	if _, err := allocationOperations(t, nil, sessions.LockedSession{}, &fakeAllocationTx{t: t, loadAllocation: stored(deleted)}).CheckRunning(t.Context(), owner); !errors.Is(err, sessions.ErrNotFound) {
 		t.Fatal("a deleted Session kept its allocation", err)
 	}
@@ -448,21 +457,21 @@ func TestAllocationChangesCheckTheOwner(t *testing.T) {
 	if result, err := allocationOperations(t, nil, sessions.LockedSession{}, settled).SettleCreation(t.Context(), owner); err != nil || !result.CreateSettled {
 		t.Fatal("a deleted Session's creation did not settle", result, err)
 	}
-	unbound := &fakeAllocationTx{t: t, loadAllocation: stored(owner), loadSessionDevice: func() (SessionDevice, bool, error) {
-		return SessionDevice{ID: uuid.NewString(), EnvironmentID: owner.EnvironmentID}, true, nil
+	unbound := &fakeAllocationTx{t: t, loadAllocation: stored(owner), loadEnvironmentDevice: func() (EnvironmentDevice, bool, error) {
+		return EnvironmentDevice{ID: uuid.NewString(), EnvironmentID: owner.EnvironmentID}, true, nil
 	}}
 	if _, err := allocationOperations(t, nil, sessions.LockedSession{}, unbound).CheckRunning(t.Context(), owner); !errors.Is(err, ErrAllocationConflict) {
 		t.Fatal("a Session bound to another device kept the allocation", err)
 	}
-	bound := func() (SessionDevice, bool, error) {
-		return SessionDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
+	bound := func() (EnvironmentDevice, bool, error) {
+		return EnvironmentDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
 	}
 	cleanup := owner
 	cleanup.State = "cleanup_pending"
-	if _, err := allocationOperations(t, nil, sessions.LockedSession{}, &fakeAllocationTx{t: t, loadAllocation: stored(cleanup), loadSessionDevice: bound}).CheckRunning(t.Context(), owner); !errors.Is(err, ErrAllocationConflict) {
+	if _, err := allocationOperations(t, nil, sessions.LockedSession{}, &fakeAllocationTx{t: t, loadAllocation: stored(cleanup), loadEnvironmentDevice: bound}).CheckRunning(t.Context(), owner); !errors.Is(err, ErrAllocationConflict) {
 		t.Fatal("cleanup kept the allocation running", err)
 	}
-	if current, err := allocationOperations(t, nil, sessions.LockedSession{}, &fakeAllocationTx{t: t, loadAllocation: stored(owner), loadSessionDevice: bound}).CheckRunning(t.Context(), owner); err != nil || current.ID != owner.ID {
+	if current, err := allocationOperations(t, nil, sessions.LockedSession{}, &fakeAllocationTx{t: t, loadAllocation: stored(owner), loadEnvironmentDevice: bound}).CheckRunning(t.Context(), owner); err != nil || current.ID != owner.ID {
 		t.Fatal("the owner's running allocation", current, err)
 	}
 }
@@ -517,7 +526,8 @@ func TestCleanupRevokesSettlesTheSessionThenReleases(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var calls []string
 			stored := owner
-			stored.SessionDeleted, stored.Expired = test.deleted, !test.deleted
+			stored.AttachedSessionID = "session"
+			stored.Ended, stored.Expired = test.deleted, !test.deleted
 			change := func(name string, apply func(*Allocation)) func(Allocation) (Allocation, error) {
 				return func(current Allocation) (Allocation, error) {
 					calls = append(calls, name)
@@ -542,7 +552,7 @@ func TestCleanupRevokesSettlesTheSessionThenReleases(t *testing.T) {
 			if !test.deleted {
 				tx.loadEnvironment = func() (sessions.Environment, error) {
 					calls = append(calls, "LoadEnvironment")
-					return sessions.Environment{ID: owner.EnvironmentID, Status: "ready"}, nil
+					return sessions.Environment{ID: owner.EnvironmentID, Status: "ready", AttachedSessionID: "session"}, nil
 				}
 				tx.loadEnvironmentInput = func() (*sessions.EnvironmentInputState, error) {
 					calls = append(calls, "LoadEnvironmentInput")
@@ -575,7 +585,7 @@ func TestExpiredQualifiedFilesystemCleanupPreservesSessionWork(t *testing.T) {
 	for _, deleted := range []bool{false, true} {
 		t.Run(fmt.Sprint("deleted=", deleted), func(t *testing.T) {
 			current := owner
-			current.SessionDeleted = deleted
+			current.Ended = deleted
 			checked, cancelled, revoked := false, false, false
 			tx := &fakeCleanupTx{fakeAllocationTx: &fakeAllocationTx{t: t, loadAllocation: func() (Allocation, error) { return current, nil }},
 				canRetainEnvironment: func(Allocation) (bool, error) {
@@ -613,16 +623,17 @@ func TestReleaseLostComputeRetainsOrChangesNothing(t *testing.T) {
 		want   []string
 		err    error
 	}{
-		{"retained", func(*Allocation) {}, true, []string{"LoadAllocation", "LoadSessionDevice", "RevokeDevice", "LoadAllocation", "CanRetainEnvironment", "RequestCleanup", "SettleCreation", "Release"}, nil},
-		{"not retainable", func(*Allocation) {}, false, []string{"LoadAllocation", "LoadSessionDevice", "RevokeDevice", "LoadAllocation", "CanRetainEnvironment"}, ErrAllocationConflict},
-		{"newer revision", func(a *Allocation) { a.ComputeRevision++ }, true, []string{"LoadAllocation", "LoadSessionDevice"}, ErrAllocationConflict},
-		{"quiescing", func(a *Allocation) { a.ComputePhase = "quiescing" }, true, []string{"LoadAllocation", "LoadSessionDevice"}, ErrAllocationConflict},
-		{"unknown creation", func(a *Allocation) { a.CreateSettled = false }, true, []string{"LoadAllocation", "LoadSessionDevice"}, ErrAllocationConflict},
-		{"released", func(a *Allocation) { a.State = "released" }, true, []string{"LoadAllocation", "LoadSessionDevice"}, ErrAllocationConflict},
+		{"retained", func(*Allocation) {}, true, []string{"LoadAllocation", "LoadEnvironmentDevice", "RevokeDevice", "LoadAllocation", "CanRetainEnvironment", "RequestCleanup", "SettleCreation", "Release"}, nil},
+		{"not retainable", func(*Allocation) {}, false, []string{"LoadAllocation", "LoadEnvironmentDevice", "RevokeDevice", "LoadAllocation", "CanRetainEnvironment"}, ErrAllocationConflict},
+		{"newer revision", func(a *Allocation) { a.ComputeRevision++ }, true, []string{"LoadAllocation", "LoadEnvironmentDevice"}, ErrAllocationConflict},
+		{"quiescing", func(a *Allocation) { a.ComputePhase = "quiescing" }, true, []string{"LoadAllocation", "LoadEnvironmentDevice"}, ErrAllocationConflict},
+		{"unknown creation", func(a *Allocation) { a.CreateSettled = false }, true, []string{"LoadAllocation", "LoadEnvironmentDevice"}, ErrAllocationConflict},
+		{"released", func(a *Allocation) { a.State = "released" }, true, []string{"LoadAllocation", "LoadEnvironmentDevice"}, ErrAllocationConflict},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var calls []string
 			stored := owner
+			stored.AttachedSessionID = "session"
 			test.stored(&stored)
 			change := func(name string, apply func(*Allocation)) func(Allocation) (Allocation, error) {
 				return func(current Allocation) (Allocation, error) {
@@ -634,9 +645,9 @@ func TestReleaseLostComputeRetainsOrChangesNothing(t *testing.T) {
 			tx := &fakeCleanupTx{
 				fakeAllocationTx: &fakeAllocationTx{t: t,
 					loadAllocation: func() (Allocation, error) { calls = append(calls, "LoadAllocation"); return stored, nil },
-					loadSessionDevice: func() (SessionDevice, bool, error) {
-						calls = append(calls, "LoadSessionDevice")
-						return SessionDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
+					loadEnvironmentDevice: func() (EnvironmentDevice, bool, error) {
+						calls = append(calls, "LoadEnvironmentDevice")
+						return EnvironmentDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
 					},
 					settleCreation: change("SettleCreation", func(*Allocation) {}),
 					release:        change("Release", func(a *Allocation) { a.State = "released" }),
@@ -694,8 +705,8 @@ func TestSetComputeRechecksIdlePressureAndActivity(t *testing.T) {
 			pressureChecks, writes := 0, 0
 			tx := &fakeAllocationTx{t: t, idleSeconds: 300,
 				loadAllocation: func() (Allocation, error) { return current, nil },
-				loadSessionDevice: func() (SessionDevice, bool, error) {
-					return SessionDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
+				loadEnvironmentDevice: func() (EnvironmentDevice, bool, error) {
+					return EnvironmentDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
 				},
 				loadActivity: func(Allocation) (Activity, error) {
 					return Activity{ObservedAt: now, LastActivity: now.Add(-test.idle), Busy: test.busy, WakeRequested: test.wake}, nil
@@ -740,11 +751,13 @@ func (f *fakeAllocationTx) CanRetainEnvironment(current Allocation) (bool, error
 	return f.canRetainEnvironment(current)
 }
 
+func (f *fakeAllocationTx) CanReleaseCheckpoint(Allocation) (bool, error) { return false, nil }
+
 func TestBeginRestoreDirectKeepsAllocationAndRetention(t *testing.T) {
 	until := time.Now().Add(time.Hour)
 	owner := Allocation{ID: uuid.NewString(), DeviceID: uuid.NewString(), TenantID: uuid.NewString(), EnvironmentID: uuid.NewString(), ProviderKey: uuid.NewString(), State: "running", ComputePhase: "suspended", ComputeRetainedUntil: &until}
-	tx := &fakeAllocationTx{t: t, loadAllocation: func() (Allocation, error) { return owner, nil }, loadSessionDevice: func() (SessionDevice, bool, error) {
-		return SessionDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
+	tx := &fakeAllocationTx{t: t, loadAllocation: func() (Allocation, error) { return owner, nil }, loadEnvironmentDevice: func() (EnvironmentDevice, bool, error) {
+		return EnvironmentDevice{ID: owner.DeviceID, EnvironmentID: owner.EnvironmentID}, true, nil
 	}, loadActivity: func(Allocation) (Activity, error) { return Activity{WakeRequested: true}, nil }, setCompute: func(current Allocation, change ComputeChange) (Allocation, error) {
 		if change.Phase != "restoring" || change.RetainedUntil != owner.ComputeRetainedUntil {
 			t.Fatal("direct restore lost intent", change)

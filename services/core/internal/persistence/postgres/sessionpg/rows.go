@@ -57,12 +57,15 @@ func ResourceLookup(tenantID, id string) (sqlc.GetDeviceParams, error) {
 
 // TurnFromRow maps a stored Turn.
 func TurnFromRow(row sqlc.Turn) sessions.Turn {
-	return sessions.Turn{
+	turn := sessions.Turn{
 		ID: uuid.UUID(row.ID.Bytes).String(), SessionID: uuid.UUID(row.SessionID.Bytes).String(), Status: row.Status,
 		CreatedAt: row.CreatedAt.Time, StartedAt: row.StartedAt.Time, CompletedAt: row.CompletedAt.Time,
 		CancelRequestedAt: row.CancelRequestedAt.Time, Outcome: json.RawMessage(row.Outcome), Usage: json.RawMessage(row.TokenUsage),
 		ArtifactCaptureStarted: row.ArtifactCaptureStarted,
 	}
+	// The settings were written by TurnSettings and checked as an object.
+	_ = json.Unmarshal(row.Settings, &turn.Settings)
+	return turn
 }
 
 // sessionFromRow maps a stored Session with its creator, normalized
@@ -101,20 +104,20 @@ func sessionCreator(kind, id pgtype.Text) (*identity.Subject, error) {
 // environmentFromRow maps a stored Environment of the tenant with its
 // normalized configuration snapshot, from the result of the query that read
 // it: no rows is sessions.ErrNotFound.
-func environmentFromRow(row sqlc.Environment, tenant pgtype.UUID, configuration []byte, externalWorkspace bool, err error) (sessions.Environment, error) {
+func environmentFromRow(row sqlc.Environment, attached pgtype.UUID, externalWorkspace bool, err error) (sessions.Environment, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sessions.Environment{}, sessions.ErrNotFound
 	}
 	if err != nil {
 		return sessions.Environment{}, fmt.Errorf("get environment: %w", err)
 	}
-	configuration, err = jsonobject.Normalize(configuration)
+	configuration, err := jsonobject.Normalize(row.Configuration)
 	if err != nil {
 		return sessions.Environment{}, fmt.Errorf("decode environment configuration: %w", err)
 	}
 	return sessions.Environment{
-		ID: uuid.UUID(row.ID.Bytes).String(), SessionID: uuid.UUID(row.SessionID.Bytes).String(),
-		TenantID: uuid.UUID(tenant.Bytes).String(), Status: row.Status,
+		ID: uuid.UUID(row.ID.Bytes).String(), AttachedSessionID: optionalID(attached),
+		TenantID: uuid.UUID(row.TenantID.Bytes).String(), SessionOwned: row.SessionOwned, Status: row.Status,
 		ExternalWorkspace: externalWorkspace, Initialization: row.Initialization, CreatedAt: row.CreatedAt.Time, Configuration: configuration,
 	}, nil
 }

@@ -60,7 +60,7 @@ func (r *Router) handleRuntimePrepare(ctx context.Context, env proto.Envelope) e
 			}
 			return r.sendRuntimePrepareResult(ctx, env.ID, rejectedRuntimePreparation("runtime_preparation_capacity"))
 		}
-		if r.localWorkspace == nil || !r.localWorkspace.Matches(request.EnvironmentID, request.SessionID) || r.runtimePreparationResourcesBusyLocked() {
+		if r.localWorkspace == nil || !r.localWorkspace.Matches(request.EnvironmentID) || r.runtimePreparationResourcesBusyLocked() {
 			r.mu.Unlock()
 			return r.sendRuntimePrepareResult(ctx, env.ID, rejectedRuntimePreparation("resource_unavailable"))
 		}
@@ -151,7 +151,9 @@ func (r *Router) runRuntimePreparationTransfer(ctx context.Context, u *runtimePr
 	r.mu.Unlock()
 	result := rejectedRuntimePreparation("invalid_request")
 	if admitted {
+		started := time.Now()
 		result = runtimePreparationResult(apply(ctx, u.request, data), u.request.SizeBytes)
+		result.DurationMS = time.Since(started).Milliseconds()
 	}
 	// Release the potentially large body before waiting on transport delivery.
 	data = nil

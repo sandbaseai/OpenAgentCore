@@ -1,10 +1,13 @@
+import { EnvironmentFields, environmentSummary } from "./EnvironmentFields";
+// The Feishu workspace preset is the shipped example, so both stay one definition.
+import feishuEnvironment from "../examples/feishu/environment.json";
+import feishuSetupScript from "../examples/feishu/setup.sh?raw";
+import { tr } from "./lib/i18n";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { randomUuid } from "@oac/agents-client";
-import { Plus, Pencil, Trash2, Plug, Server } from "lucide-react";
+import { Plus, Pencil, Trash2, Server } from "lucide-react";
 import {
   product,
-  useMCPs,
   useRuntimes,
   type MCPProfile,
   type RuntimeProfile,
@@ -19,154 +22,134 @@ import {
   DialogTitle,
   DialogFooter,
 } from "./components/ui/dialog";
-import { Field, Help, ErrorNotice, PageHeader } from "./components/shared";
+import { Field, ErrorNotice, PageHeader, Toggle } from "./components/shared";
 import { EmptyState } from "./components/ui/empty-state";
-export function MCPs() {
-  const query = useMCPs();
-  return (
-    <ResourceList
-      kind="mcps"
-      title="MCP"
-      rows={query.data || []}
-      error={query.error}
-    />
-  );
-}
+import { randomUuid } from "@oac/agents-client";
+import { useUsage } from "./lib/usage";
+import { RuntimeTrial } from "./Checks";
 export function Runtimes() {
   const query = useRuntimes();
-  return (
-    <ResourceList
-      kind="runtimes"
-      title="运行时"
-      rows={query.data || []}
-      error={query.error}
-    />
-  );
-}
-function ResourceList({
-  kind,
-  title,
-  rows,
-  error,
-}: {
-  kind: "mcps" | "runtimes";
-  title: string;
-  rows: (MCPProfile | RuntimeProfile)[];
-  error: unknown;
-}) {
-  const [editing, setEditing] = useState<MCPProfile | RuntimeProfile | null>(
-    null,
-  );
+  const rows = query.data || [];
+  const [editing, setEditing] = useState<RuntimeProfile | null>(null);
   const cache = useQueryClient();
+  const usage = useUsage();
   const remove = useMutation({
-    mutationFn: (id: string) => product(`${kind}/${id}`, "DELETE"),
-    onSuccess: () => cache.invalidateQueries({ queryKey: [kind] }),
+    mutationFn: (id: string) => product(`runtimes/${id}`, "DELETE"),
+    onSuccess: () => cache.invalidateQueries({ queryKey: ["runtimes"] }),
   });
-  const Icon = kind === "mcps" ? Plug : Server;
+  const title = tr("环境模板");
   return (
     <>
       <PageHeader title={title}>
-        <Help>
-          {kind === "mcps"
-            ? "配置 HTTP MCP 服务，Agent可绑定多个服务。当前支持无需认证的 HTTPS MCP；托管会话由工作区连接，纯文本会话由 Core 连接。"
-            : "开启会话时选择运行时。用户机器保存平台和工作目录，每个会话单独连接；这里不代表机器在线状态。"}
-        </Help>
         <Button
           onClick={() =>
-            setEditing(
-              kind === "mcps"
-                ? {
-                    id: randomUuid(),
-                    name: "",
-                    label: "",
-                    url: "",
-                    revision: 0,
-                  }
-                : {
-                    id: randomUuid(),
-                    name: "",
-                    environment: "openai_hosted",
-                    revision: 0,
-                  },
-            )
+            setEditing({ id: randomUuid(), name: "", environment: "openai_hosted", revision: 0 })
           }
         >
           <Plus />
-          添加{title}
+          {tr("添加")}
+          {title}
         </Button>
       </PageHeader>
-      <ErrorNotice error={error || remove.error} />
-      <div className="min-h-0 flex-1 overflow-auto p-6">
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {rows.map((row) => (
-            <article key={row.id} className="rounded-xl border border-line p-5">
-              <div className="flex items-center gap-3">
-                <Icon className="h-5 w-5" />
-                <h2 className="min-w-0 flex-1 truncate text-lg font-semibold">
-                  {row.name}
-                </h2>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`编辑 ${row.name}`}
-                  onClick={() => setEditing(row)}
-                >
-                  <Pencil />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`移除 ${row.name}`}
-                  disabled={remove.isPending}
-                  onClick={() => {
-                    if (confirm(`移除 ${row.name}？`)) remove.mutate(row.id);
-                  }}
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-              <p className="mt-4 break-words text-base text-fg-muted">
-                {"url" in row
-                  ? row.url
-                  : row.environment === "none"
-                    ? "纯文本环境"
-                    : row.environment === "self_hosted"
-                      ? `用户机器 · ${row.platform === "macos" ? "macOS" : row.platform === "windows" ? "Windows" : "Linux"}`
-                      : "Core 托管沙箱"}
-              </p>
-            </article>
-          ))}
-        </div>
-        {!rows.length && <EmptyState title={`添加可供 Agent 使用的${title}`} />}
+      <ErrorNotice page error={query.error || remove.error} />
+      <div className="mx-auto w-full max-w-6xl px-6 pb-12 pt-1 sm:px-10">
+        {rows.length > 0 ? (
+          <div className="divide-y divide-line-muted overflow-hidden rounded-2xl border border-line bg-surface app-shadow-card">
+            {rows.map((row) => (
+              <article
+                key={row.id}
+                className="relative flex min-h-[72px] flex-wrap items-center justify-between gap-4 px-6 py-4 transition-colors hover:bg-surface-subtle/60"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-4">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface-muted">
+                    <Server strokeWidth={1.7} className="h-4 w-4 text-fg-muted" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-sm font-semibold text-fg">{row.name}</h2>
+                    <p className="mt-0.5 truncate text-sm text-fg-muted">
+                      {row.description || environmentSummary(row)}
+                    </p>
+                  </div>
+                  <RuntimeTrial id={row.id} name={row.name} />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={tr("编辑 {{value0}}", { value0: row.name })}
+                    onClick={() => setEditing(row)}
+                  >
+                    <Pencil />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={tr("移除 {{value0}}", { value0: row.name })}
+                    title={usage.runtime(row.id) ? tr("仍在使用中，不能移除") : undefined}
+                    disabled={remove.isPending || !!usage.runtime(row.id)}
+                    onClick={() => {
+                      if (confirm(tr("移除 {{value0}}？", { value0: row.name }))) remove.mutate(row.id);
+                    }}
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyState title={tr("添加可供 Agent 使用的{{value0}}", { value0: title })} />
+        )}
       </div>
       {editing && (
-        <ResourceEditor
-          kind={kind}
-          title={title}
-          value={editing}
-          close={() => setEditing(null)}
-        />
+        <ResourceEditor kind="runtimes" title={title} value={editing} close={() => setEditing(null)} />
       )}
     </>
   );
 }
-function ResourceEditor({
+
+export function ResourceEditor({
   kind,
   title,
   value,
   close,
+  onSaved,
 }: {
+  onSaved?: (id: string) => void;
   kind: string;
   title: string;
   value: MCPProfile | RuntimeProfile;
   close: () => void;
 }) {
   const [form, setForm] = useState(value);
+  const [preset, setPreset] = useState("");
   const cache = useQueryClient();
-  const save = useMutation({
-    mutationFn: () => product(`${kind}/${form.id}`, "PUT", form),
+  const usage = useUsage();
+  const remove = useMutation({
+    mutationFn: () => product(`${kind}/${form.id}`, "DELETE"),
     onSuccess: () => {
       void cache.invalidateQueries({ queryKey: [kind] });
+      close();
+    },
+  });
+  const save = useMutation({
+    mutationFn: () =>
+      product(
+        `${kind}/${form.id}`,
+        "PUT",
+        "environment" in form
+          ? {
+              ...form,
+              packages: Object.fromEntries(
+                Object.entries(form.packages || {}).map(([manager, values]) => [
+                  manager,
+                  values.map((v) => v.trim()).filter(Boolean),
+                ]),
+              ),
+            }
+          : form,
+      ),
+    onSuccess: () => {
+      void cache.invalidateQueries({ queryKey: [kind] });
+      onSaved?.(form.id);
       close();
     },
   });
@@ -177,10 +160,13 @@ function ResourceEditor({
         if (!open && !save.isPending) close();
       }}
     >
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="max-h-[90dvh] max-w-2xl overflow-y-auto"
+      >
         <DialogHeader>
           <DialogTitle>
-            {value.revision ? "编辑" : "添加"}
+            {value.revision ? tr("编辑") : tr("添加")}
             {title}
           </DialogTitle>
         </DialogHeader>
@@ -189,10 +175,36 @@ function ResourceEditor({
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
+            e.stopPropagation();
             save.mutate();
           }}
         >
-          <Field label="名称" id="resource-name">
+          {!("url" in form) && !value.revision && (
+            <Field label={tr("起始配置")} id="runtime-preset">
+              <Select
+                id="runtime-preset"
+                value={preset}
+                onValueChange={(choice) => {
+                  setPreset(choice);
+                  if (choice === "lark-cli")
+                    setForm({
+                      ...form,
+                      ...feishuEnvironment,
+                      environment: "openai_hosted",
+                      name: tr(feishuEnvironment.name),
+                      description: tr(feishuEnvironment.description),
+                      setup_script: feishuSetupScript,
+                    });
+                }}
+              >
+                <SelectOption value="">{tr("自定义")}</SelectOption>
+                <SelectOption value="lark-cli">
+                  {tr("飞书工作环境（lark-cli）")}
+                </SelectOption>
+              </Select>
+            </Field>
+          )}
+          <Field label={tr("名称")} id="resource-name" required>
             <Input
               required
               id="resource-name"
@@ -203,17 +215,17 @@ function ResourceEditor({
           </Field>
           {"url" in form ? (
             <>
-              <Field label="服务标识" id="mcp-label">
+              <Field label={tr("服务标识")} id="mcp-label">
                 <Input
                   id="mcp-label"
                   required
                   pattern="[a-zA-Z0-9_-]+"
                   value={form.label}
-                  placeholder="例如 docs"
+                  placeholder={tr("例如 docs")}
                   onChange={(e) => setForm({ ...form, label: e.target.value })}
                 />
               </Field>
-              <Field label="MCP 地址" id="mcp-url">
+              <Field label={tr("MCP 地址")} id="mcp-url">
                 <Input
                   id="mcp-url"
                   required
@@ -223,96 +235,32 @@ function ResourceEditor({
                   onChange={(e) => setForm({ ...form, url: e.target.value })}
                 />
               </Field>
+              <Toggle
+                label={tr("需要凭据（由使用它的 Agent 选择）")}
+                checked={!!form.requires_credential}
+                onChange={(requires_credential) => setForm({ ...form, requires_credential })}
+              />
             </>
           ) : (
-            <>
-              <Field label="环境类型" id="runtime-environment">
-                <Select
-                  id="runtime-environment"
-                  value={form.environment}
-                  onValueChange={(environment) =>
-                    setForm({
-                      ...form,
-                      environment: environment as RuntimeProfile["environment"],
-                    })
-                  }
-                >
-                  <SelectOption value="openai_hosted">
-                    Core 托管沙箱
-                  </SelectOption>
-                  <SelectOption value="self_hosted">用户机器</SelectOption>
-                  <SelectOption value="none">纯文本环境</SelectOption>
-                </Select>
-              </Field>
-              {form.environment === "self_hosted" && (
-                <>
-                  <Field label="机器平台" id="runtime-platform">
-                    <Select
-                      id="runtime-platform"
-                      value={form.platform || ""}
-                      onValueChange={(platform) =>
-                        setForm({
-                          ...form,
-                          platform: platform as RuntimeProfile["platform"],
-                        })
-                      }
-                    >
-                      <SelectOption value="">选择平台</SelectOption>
-                      <SelectOption value="linux">Linux</SelectOption>
-                      <SelectOption value="macos">macOS</SelectOption>
-                      <SelectOption value="windows">Windows</SelectOption>
-                    </Select>
-                  </Field>
-                  <Field label="工作目录" id="runtime-workspace">
-                    <Input
-                      id="runtime-workspace"
-                      required
-                      value={form.workspace_directory || ""}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          workspace_directory: e.target.value,
-                        })
-                      }
-                      placeholder={
-                        form.platform === "windows"
-                          ? "C:\\Users\\you\\project"
-                          : "/home/you/project"
-                      }
-                    />
-                  </Field>
-                  <Field label="本地能力目录（选填）" id="runtime-capabilities">
-                    <Input
-                      id="runtime-capabilities"
-                      value={form.capability_directories?.[0] || ""}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          capability_directories: e.target.value
-                            ? [e.target.value]
-                            : [],
-                        })
-                      }
-                      placeholder="包含 Skill 或 Plugin 的绝对目录"
-                    />
-                  </Field>
-                  <div className="flex items-center gap-2 text-base">
-                    机器访问权限
-                    <Help>
-                      daemon
-                      以启动用户的权限执行，可访问该用户有权访问的文件和网络。工作目录必须已存在。Windows
-                      当前支持 Codex 和 Claude Code。
-                    </Help>
-                  </div>
-                </>
-              )}
-            </>
+            <EnvironmentFields value={form} onChange={setForm} />
           )}
-          <ErrorNotice error={save.error} />
+          <ErrorNotice error={save.error || remove.error} />
         </form>
         <DialogFooter>
-          <Button type="submit" form="resource-form" disabled={save.isPending}>
-            保存
+          {kind === "mcps" && value.revision > 0 && (
+            <Button
+              variant="ghost"
+              title={usage.mcp(value.id) ? tr("仍在使用中，不能移除") : undefined}
+              disabled={remove.isPending || !!usage.mcp(value.id)}
+              onClick={() => {
+                if (confirm(tr("移除 {{value0}}？", { value0: value.name }))) remove.mutate();
+              }}
+            >
+              {tr("删除 MCP")}
+            </Button>
+          )}
+          <Button type="submit" form="resource-form" disabled={save.isPending || remove.isPending}>
+            {tr("保存")}
           </Button>
         </DialogFooter>
       </DialogContent>
