@@ -2,21 +2,27 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/providercontract"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/deployment"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/identity"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/pgtest"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/providercontract"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/runtimegateway"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sandbox"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -398,3 +404,175 @@ func (*unknownWorkspaceCreation) ProviderOperations() providercontract.Operation
 	return noCheckpoint()
 }
 func (*preparationProvider) ProviderOperations() providercontract.Operations { return noCheckpoint() }
+
+type blockedPendingCreates struct {
+	lifecycleOnlySandbox
+	started chan string
+	release chan struct{}
+}
+
+func (p *blockedPendingCreates) Create(ctx context.Context, b sandbox.Bootstrap) (sandbox.Info, error) {
+	p.started <- b.EnvironmentID
+	select {
+	case <-p.release:
+		return sandbox.Info{Reference: b.Reference, ProviderID: b.AllocationID, State: "running", BootstrapComplete: true, CreateSettled: true}, nil
+	case <-ctx.Done():
+		return sandbox.Info{}, ctx.Err()
+	}
+}
+
+func TestDirectPendingProvisionParallelCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name                                            string
+		maxActive, maxRetained, suspended, wantParallel int
+	}{
+		{"eight_workers", 12, 12, 0, 8},
+		{"active_limit", 3, 12, 0, 3},
+		{"retained_limit", 3, 3, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const candidates = 10
+			provider := &blockedPendingCreates{started: make(chan string, candidates*2), release: make(chan struct{})}
+			r := pendingDirectFixture(t, provider, candidates, tc.maxActive, tc.maxRetained, tc.suspended)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			done := make(chan error, 1)
+			go func() { done <- r.provisionPending(ctx); close(done) }()
+			var release sync.Once
+			unblock := func() { release.Do(func() { close(provider.release) }) }
+			defer func() { unblock(); cancel(); <-done }()
+			seen := map[string]bool{}
+			record := func(id string) {
+				t.Helper()
+				if seen[id] {
+					t.Fatalf("repeated native creation for %s", id)
+				}
+				seen[id] = true
+			}
+			for range tc.wantParallel {
+				select {
+				case id := <-provider.started:
+					record(id)
+				case err := <-done:
+					t.Fatalf("page exited before parallel starts: %v", err)
+				case <-ctx.Done():
+					t.Fatalf("only %d simultaneous creates", len(seen))
+				}
+			}
+			select {
+			case id := <-provider.started:
+				t.Fatalf("unexpected extra in-flight create for %s", id)
+			case <-time.After(100 * time.Millisecond):
+			}
+			unblock()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			// A second scan may revisit candidates which had no capacity. It must
+			// neither create twice nor exceed the active limit after settlement.
+			if err := r.provisionPending(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for len(provider.started) > 0 {
+				record(<-provider.started)
+			}
+			want := min(candidates, tc.maxActive, tc.maxRetained-tc.suspended)
+			if len(seen) != want {
+				t.Fatalf("created %d unique environments, want %d", len(seen), want)
+			}
+		})
+	}
+}
+
+func pendingDirectFixture(t *testing.T, provider sandbox.SandboxProvider, candidates, maxActive, maxRetained, suspended int) *runtimeLifecycle {
+	t.Helper()
+	owner, service, reader, pool := resetManagerDB(t, nil)
+	installation := initializeE2BDeployment(t, owner)
+	sessionReader, sessionService := testSessions(t, pool, pgtest.CredentialKey(t))
+	r := &runtimeLifecycle{
+		deployment: owner.Deployment, deployments: service, reader: reader, sessionExecution: owner.Sessions,
+		sessions: sessionReader, lease: owner.Lease, registry: runtimegateway.NewRegistry(),
+		config: RuntimeProvider{InstallationID: installation, Generation: 1, Mode: "direct", ProviderKind: "e2b", Provider: provider,
+			Suspension: &RuntimeSuspensionPolicy{MaxActive: maxActive, MaxRetained: maxRetained}},
+	}
+	input := sessions.CreateSession{Creator: identity.Subject{Kind: "service_account", ID: "fixture"}, Engine: "codex", Configuration: json.RawMessage(`{"agent":{"model":"test-model"},"environment":{"type":"openai_hosted"}}`), ModelProvider: &v1.ModelProviderInput{Protocol: "responses", BaseURL: "https://model.fixture.example/v1", APIKey: "fixture-key"}, ModelProviderSource: v1.ExecutionSourceSession}
+	tenant := uuid.NewString()
+	for i := range candidates + suspended {
+		input.IdempotencyKey = uuid.NewString()
+		created, err := sessionService.CreateSession(t.Context(), tenant, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < suspended {
+			allocation, err := r.reserveProvision(t.Context(), tenant, created.Session.Environment.ID, installation, &sandbox.Bootstrap{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = pool.Exec(t.Context(), `UPDATE runtime_allocations SET state='running',create_settled=true,compute_phase='suspended',compute_state='{"current":{"ID":"old-compute"},"snapshot":{"ID":"old-snapshot","Evidence":"native-state","Compatibility":{"artifact_domain":"fixture-store","execution_class":"fixture-runtime"}}}',compute_retained_until=clock_timestamp()+interval '1 hour' WHERE id=$1`, allocation.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return r
+}
+
+type slowSecondReservation struct {
+	sessions.Reader
+	count     int
+	entered   chan struct{}
+	firstCall chan context.Context
+}
+
+func (s *slowSecondReservation) GetEnvironment(ctx context.Context, tenant, id string) (sessions.Environment, error) {
+	s.count++
+	if s.count == 2 {
+		close(s.entered)
+		select {
+		case call := <-s.firstCall:
+			select {
+			case <-call.Done():
+			case <-ctx.Done():
+				return sessions.Environment{}, ctx.Err()
+			}
+		case <-ctx.Done():
+			return sessions.Environment{}, ctx.Err()
+		}
+	}
+	return s.Reader.GetEnvironment(ctx, tenant, id)
+}
+
+type rejectPendingCreate struct {
+	lifecycleOnlySandbox
+	entered   chan struct{}
+	firstCall chan context.Context
+	first     sync.Once
+	rejected  deployment.AllocationKey
+}
+
+func (p *rejectPendingCreate) Create(ctx context.Context, b sandbox.Bootstrap) (sandbox.Info, error) {
+	p.first.Do(func() {
+		p.rejected = deployment.AllocationKey{TenantID: b.TenantID, EnvironmentID: b.EnvironmentID}
+		select {
+		case <-p.entered:
+		case <-ctx.Done():
+			return
+		}
+		p.firstCall <- ctx
+	})
+	return sandbox.Info{Reference: b.Reference, CreateSettled: true}, sandbox.ErrInvalid
+}
+
+func TestDirectPendingProvisionSettlesRejectedCreateAfterSlowReservation(t *testing.T) {
+	p := &rejectPendingCreate{entered: make(chan struct{}), firstCall: make(chan context.Context, 1)}
+	r := pendingDirectFixture(t, p, 2, 2, 2, 0)
+	r.sessions = &slowSecondReservation{Reader: r.sessions, entered: p.entered, firstCall: p.firstCall}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := r.provisionPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := r.reader.EnvironmentAllocation(ctx, p.rejected)
+	if err != nil || !owner.CreateSettled || owner.State != "cleanup_pending" {
+		t.Fatalf("finished rejection lost before settlement: %+v %v", owner, err)
+	}
+}

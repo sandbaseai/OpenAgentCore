@@ -1,7 +1,7 @@
 ---
 title: "沙箱提供商协议"
 source: docs/sandbox-provider.md
-source_hash: 2b26d0d9268a40b0f0113c2a80d18514872f5ff74054571fe8eb53b2dfd4cd4b
+source_hash: 357503386e2a4d90f7aa92a36db7406c8e15211c5b07de06aa469009067a7ba7
 ---
 
 沙箱提供商协议连接 Core 与为 Core 管理的（`openai_hosted`）Environment 提供计算资源的 adapter，并由该 adapter 运行启动 Runtime daemon 的有界引导流程。本页面向 adapter 作者：说明提供商必须实现什么，以及可以依赖 Core 做什么。Docker、microsandbox 和 E2B 实现了该协议。
@@ -198,6 +198,8 @@ stateDiagram-v2
 ### 每个节点的生命周期 worker {#per-node-lifecycle-workers}
 
 托管 Environment 提交后，Core 向其 placement 所属的生命周期 worker 发送有界提示。已提交的待处理输入也发送提示，以恢复遗漏的创建通知。提示复用串行 gate、执行租约、容量检查和一次性 allocation receipt；准入处理器不会直接创建沙箱。每个正常维护周期最多额外接纳一次提示扫描，周期扫描恢复丢失或合并的提示。待处理 provisioning 之前会先观测已有 allocation，因此同一节点上的缓慢观测仍可能延迟新 Environment。
+
+在 direct 部署中，一次扫描最多并行发起八个不同 allocation 的 Provider Create 调用。Core 在每次调用前预留容量，再逐个处理创建结果。
 
 ## 检查点生命周期 {#checkpoint-lifecycle}
 
