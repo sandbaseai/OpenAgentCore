@@ -37,23 +37,98 @@ func (r *runtimeLifecycle) provisionPending(ctx context.Context) (pendingErr err
 			return err
 		}
 	}
-	for _, environment := range rows {
-		attempted++
-		r.pendingCursor = environment.ID
-		provider := r.config.InstallationID
-		operation, cancel := context.WithTimeout(ctx, 30*time.Second)
-		provisionAt := time.Now()
-		_, err := r.provision(operation, environment.TenantID, environment.ID, provider)
-		observeExecutionStage(ctx, "runtime_provision", provisionAt, err, "environment_id", environment.ID, "node_id", r.nodeID)
-		cancel()
-		if err != nil {
-			if ownership := r.lease.CheckOwnership(ctx); ownership != nil {
-				return ownership
+	if r.config.Mode != string(sandbox.DeploymentDirect) {
+		for _, environment := range rows {
+			attempted++
+			r.pendingCursor = environment.ID
+			provider := r.config.InstallationID
+			operation, cancel := context.WithTimeout(ctx, 30*time.Second)
+			provisionAt := time.Now()
+			_, err := r.provision(operation, environment.TenantID, environment.ID, provider)
+			observeExecutionStage(ctx, "runtime_provision", provisionAt, err, "environment_id", environment.ID, "node_id", r.nodeID)
+			cancel()
+			if err != nil {
+				if ownership := r.lease.CheckOwnership(ctx); ownership != nil {
+					return ownership
+				}
+				log.Ctx(ctx).Warn("managed Runtime bootstrap incomplete", "environment_id", environment.ID)
 			}
-			log.Ctx(ctx).Warn("managed Runtime bootstrap incomplete", "environment_id", environment.ID)
+		}
+		return nil
+	}
+	const limit = 8
+	// Only native Create overlaps. This lane owns the cursor, capacity reservations,
+	// receipt settlement and publication of Runtime connections throughout the scan.
+	batch, stop := context.WithCancel(ctx)
+	defer stop()
+	completions := make(chan func() error, limit)
+	inFlight := 0
+	finishOne := func(complete func() error) {
+		inFlight--
+		if err := complete(); err != nil && pendingErr == nil {
+			pendingErr = err
+			stop()
 		}
 	}
-	return nil
+	for _, environment := range rows {
+		if inFlight == limit {
+			finishOne(<-completions)
+		} else {
+			select {
+			case complete := <-completions:
+				finishOne(complete)
+			default:
+			}
+		}
+		if batch.Err() != nil {
+			break
+		}
+		attempted++
+		r.pendingCursor = environment.ID
+		operation, cancel := context.WithTimeout(batch, 30*time.Second)
+		started := time.Now()
+		var bootstrap sandbox.Bootstrap
+		owner, err := r.reserveProvision(operation, environment.TenantID, environment.ID, r.config.InstallationID, &bootstrap)
+		finish := func(err error) error {
+			observeExecutionStage(batch, "runtime_provision", started, err, "environment_id", environment.ID, "node_id", r.nodeID)
+			if err == nil {
+				return nil
+			}
+			if ownership := r.lease.CheckOwnership(batch); ownership != nil {
+				return ownership
+			}
+			log.Ctx(batch).Warn("managed Runtime bootstrap incomplete", "environment_id", environment.ID)
+			return nil
+		}
+		if err != nil || owner.Replayed {
+			cancel()
+			if pendingErr = finish(err); pendingErr != nil {
+				stop()
+				break
+			}
+			continue
+		}
+		inFlight++
+		go func() {
+			info, createErr := r.createProvision(operation, owner, bootstrap)
+			cancel()
+			completions <- func() error {
+				// A ready receipt may wait behind a slow reservation on the lane.
+				// Keep its database budget independent of the finished native call.
+				settlement, settled := context.WithTimeout(batch, 5*time.Second)
+				defer settled()
+				_, err := r.settleProvision(settlement, owner, info, createErr)
+				return finish(err)
+			}
+		}()
+	}
+	for inFlight > 0 {
+		finishOne(<-completions)
+	}
+	if pendingErr != nil {
+		return pendingErr
+	}
+	return ctx.Err()
 }
 
 // reservePlacements runs under the inventory gate before node scans. Committed

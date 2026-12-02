@@ -185,8 +185,28 @@ func (w *Worker) ProvisionEnvironment(ctx context.Context, tenant, environment, 
 }
 
 // provision runs under the lifecycle gate and uses the durable one-shot receipt.
-func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, providerKey string) (result deployment.Allocation, resultErr error) {
-	provider := r.config.Provider
+func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, providerKey string) (deployment.Allocation, error) {
+	var bootstrap sandbox.Bootstrap
+	owner, err := r.reserveProvision(ctx, tenant, environment, providerKey, &bootstrap)
+	if err != nil || owner.Replayed {
+		return owner, err
+	}
+
+	info, err := r.createProvision(ctx, owner, bootstrap)
+	return r.settleProvision(ctx, owner, info, err)
+}
+
+func (r *runtimeLifecycle) createProvision(ctx context.Context, owner deployment.Allocation, bootstrap sandbox.Bootstrap) (sandbox.Info, error) {
+	started := time.Now()
+	info, err := r.config.Provider.Create(ctx, bootstrap)
+	observeExecutionStage(ctx, "provider_create", started, err, "allocation_id", owner.ID,
+		"session_id", owner.SessionID, "environment_id", owner.EnvironmentID, "device_id", owner.DeviceID, "node_id", r.nodeID)
+	logComputeStep(ctx, owner, "create", started, err)
+	return info, err
+}
+
+// The lifecycle owner reserves capacity in scan order before starting a Provider call.
+func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environment, providerKey string, bootstrap *sandbox.Bootstrap) (result deployment.Allocation, resultErr error) {
 	// The lifecycle lane, not provider configuration, owns node identity.
 	if (r.nodeID == "") != (r.config.Mode == string(sandbox.DeploymentDirect)) {
 		return deployment.Allocation{}, sandbox.ErrOwnership
@@ -303,15 +323,15 @@ func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, p
 	if err != nil {
 		return deployment.Allocation{}, err
 	}
-	started := time.Now()
-	info, err := provider.Create(ctx, sandbox.Bootstrap{
+	*bootstrap = sandbox.Bootstrap{
 		Reference: runtimeReference(owner), SessionID: owner.SessionID, DeviceID: owner.DeviceID,
 		Workspace: workspace, Harness: session.Engine, CoreURL: r.config.CoreURL, Credential: token,
-		SuspendControl: sandbox.SupportsCheckpoint(provider.ProviderOperations()),
-	})
-	observeExecutionStage(ctx, "provider_create", started, err, "allocation_id", owner.ID,
-		"session_id", owner.SessionID, "environment_id", environment, "device_id", owner.DeviceID, "node_id", r.nodeID)
-	logComputeStep(ctx, owner, "create", started, err)
+		SuspendControl: sandbox.SupportsCheckpoint(r.config.Provider.ProviderOperations()),
+	}
+	return owner, nil
+}
+
+func (r *runtimeLifecycle) settleProvision(ctx context.Context, owner deployment.Allocation, info sandbox.Info, err error) (deployment.Allocation, error) {
 	if info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent" {
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		released, releaseErr := r.deployment.ReleaseAbsentCreation(record, owner)
