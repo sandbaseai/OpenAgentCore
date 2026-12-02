@@ -96,7 +96,7 @@ func (r *Router) startPreparedExecution(p *preparationState, state *sessionState
 	if blocked {
 		startErr = context.Canceled
 	} else {
-		turn, startErr = handoff.target.StartTurn(agent.WithBoundaryInput(p.ctx, received, p.requestID), input.RunID, input.Input, state.out)
+		turn, startErr = handoff.target.StartTurn(agent.WithBoundaryInput(p.ctx, received, p.requestID), input.RunID, p.turn, input.Input, state.out)
 	}
 	r.mu.Lock()
 	handoff.turn = turn

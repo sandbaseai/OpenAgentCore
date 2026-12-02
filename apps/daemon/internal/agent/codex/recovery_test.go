@@ -147,7 +147,7 @@ func TestPreparedRecoveryCannotStartWithoutExistingHistory(t *testing.T) {
 		t.Run(environment, func(t *testing.T) {
 			req, cfg, root := preparationFixture(t)
 			req.RequireExistingNativeSession = true
-			cwd, err := allocCodexHome(testStateRoot(t), req.AgentStateKey)
+			cwd, err := sessionDir(testStateRoot(t), req.AgentStateKey)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,7 +168,7 @@ func TestPreparedRecoveryCannotStartWithoutExistingHistory(t *testing.T) {
 			}
 			assertPreparationOnly(t, root)
 			out := make(chan proto.Envelope, 16)
-			turn, err := e.StartTurn(t.Context(), "recovery-run", proto.TextInput("continue"), out)
+			turn, err := e.StartTurn(t.Context(), "recovery-run", proto.TurnSettings{}, proto.TextInput("continue"), out)
 			if err == nil {
 				t.Fatal("missing history started a Turn")
 			}

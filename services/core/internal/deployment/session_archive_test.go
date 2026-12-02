@@ -16,7 +16,7 @@ import (
 )
 
 func TestCheckArchiveDeployment(t *testing.T) {
-	managed := Record{InstallationID: "installation", Provider: "docker", Generation: 4}
+	managed := Record{InstallationID: "installation", Provider: "microsandbox", Generation: 4}
 	for name, test := range map[string]struct {
 		change func(*Record)
 		want   error
@@ -74,6 +74,7 @@ type fakeArchiveTx struct {
 	busy                 bool
 	allocation           *Allocation
 	loadActiveTurn       func() (sessions.Turn, bool, error)
+	failPendingInput     func() error
 	cancelPendingInput   func() error
 	loadEnvironmentInput func() (*sessions.EnvironmentInputState, error)
 	// audited is the administrator source the audit was recorded with.
@@ -84,6 +85,7 @@ type fakeArchiveTx struct {
 // activity change.
 func (f *fakeArchiveTx) idle() {
 	f.loadActiveTurn = func() (sessions.Turn, bool, error) { return sessions.Turn{}, false, nil }
+	f.failPendingInput = func() error { return nil }
 	f.cancelPendingInput = func() error { return nil }
 	f.loadEnvironmentInput = func() (*sessions.EnvironmentInputState, error) { return nil, nil }
 }
@@ -136,11 +138,6 @@ func (f *fakeArchiveTx) RequestArchiveCleanup(current Allocation) error {
 	return nil
 }
 
-func (f *fakeArchiveTx) ReleasePlacement() error {
-	f.record("ReleasePlacement")
-	return nil
-}
-
 func (f *fakeArchiveTx) RecordArchiveAudit(ctx context.Context) error {
 	f.record("RecordArchiveAudit")
 	if source, ok := adminaudit.FromContext(ctx); ok {
@@ -160,6 +157,14 @@ func (f *fakeArchiveTx) LoadActiveTurn(context.Context) (sessions.Turn, bool, er
 		unexpected(f.t, "LoadActiveTurn")
 	}
 	return f.loadActiveTurn()
+}
+
+func (f *fakeArchiveTx) FailPendingInput(context.Context) error {
+	f.record("FailPendingInput")
+	if f.failPendingInput == nil {
+		unexpected(f.t, "FailPendingInput")
+	}
+	return f.failPendingInput()
 }
 
 func (f *fakeArchiveTx) CancelPendingInput(context.Context) error {
@@ -226,11 +231,11 @@ func archiveOperations(t *testing.T, tx *fakeArchiveTx, locked sessions.LockedSe
 }
 
 func TestArchiveSession(t *testing.T) {
-	managed := Record{InstallationID: "installation", Provider: "docker", Generation: 1}
+	managed := Record{InstallationID: "installation", Provider: "microsandbox", Generation: 1}
 	hosted := &sessions.Environment{ID: "environment", Status: "connected", Configuration: json.RawMessage(`{"type":"openai_hosted"}`)}
 	expired := &sessions.Environment{ID: "environment", Status: "expired", Configuration: hosted.Configuration}
 	live := &Allocation{ID: "allocation", DeviceID: "device", ProviderKey: "installation", State: "running"}
-	settle := []string{"LoadEnvironmentInput", "LoadActiveTurn", "CancelPendingInput", "LoadEnvironmentInput"}
+	settle := []string{"LoadEnvironmentInput", "FailPendingInput", "LoadActiveTurn", "CancelPendingInput", "LoadEnvironmentInput"}
 	expire := append([]string{"LoadEnvironmentInput", "ExpireEnvironment environment"}, settle[1:]...)
 	head := []string{"LoadDeployment", "LoadEnvironment", "FindAllocation environment"}
 	join := func(parts ...[]string) []string {
@@ -250,9 +255,9 @@ func TestArchiveSession(t *testing.T) {
 	}{
 		{"live allocation", sessions.LockedSession{}, hosted, live, nil,
 			join(head, expire, []string{"RequestArchiveCleanup device allocation", "RecordArchiveAudit", "LoadArchive"})},
-		{"no allocation", sessions.LockedSession{}, hosted, nil, nil, join(head, expire, []string{"ReleasePlacement", "RecordArchiveAudit", "LoadArchive"})},
+		{"no allocation", sessions.LockedSession{}, hosted, nil, nil, join(head, expire, []string{"RecordArchiveAudit", "LoadArchive"})},
 		{"released allocation", sessions.LockedSession{}, hosted, &Allocation{ID: "allocation", ProviderKey: "previous", State: "released"}, nil,
-			join(head, expire, []string{"ReleasePlacement", "RecordArchiveAudit", "LoadArchive"})},
+			join(head, expire, []string{"RecordArchiveAudit", "LoadArchive"})},
 		{"ended Environment", sessions.LockedSession{}, expired, live, nil,
 			join(head, settle, []string{"RequestArchiveCleanup device allocation", "RecordArchiveAudit", "LoadArchive"})},
 		{"allocation of another installation", sessions.LockedSession{}, hosted, &Allocation{ID: "allocation", ProviderKey: "previous", State: "running"}, ErrConflict, head},
@@ -282,7 +287,7 @@ func TestArchiveSession(t *testing.T) {
 func TestArchiveResetSession(t *testing.T) {
 	requested := time.Unix(100, 0)
 	resetting := func(clear ResetMode) Record {
-		return Record{InstallationID: "installation", Provider: "docker", Generation: 1, Reset: &ResetState{Clear: string(clear), RequestedAt: requested}}
+		return Record{InstallationID: "installation", Provider: "microsandbox", Generation: 1, Reset: &ResetState{Clear: string(clear), RequestedAt: requested}}
 	}
 	hosted := &sessions.Environment{ID: "environment", Status: "connected", Configuration: json.RawMessage(`{"type":"openai_hosted"}`)}
 	failed := &sessions.Environment{ID: "environment", Status: "failed", Configuration: hosted.Configuration}
@@ -296,10 +301,10 @@ func TestArchiveResetSession(t *testing.T) {
 		calls       []string
 	}{
 		{"idle Session", resetting(ResetAuto), hosted, false, requested, nil,
-			[]string{"LoadDeployment", "LoadEnvironment", "LoadResetBusy", "LoadResetSource", "LoadProject", "FindAllocation environment", "LoadEnvironmentInput", "ExpireEnvironment environment", "LoadActiveTurn", "CancelPendingInput", "LoadEnvironmentInput", "ReleasePlacement", "RecordArchiveAudit", "LoadArchive"}},
+			[]string{"LoadDeployment", "LoadEnvironment", "LoadResetBusy", "LoadResetSource", "LoadProject", "FindAllocation environment", "LoadEnvironmentInput", "ExpireEnvironment environment", "FailPendingInput", "LoadActiveTurn", "CancelPendingInput", "LoadEnvironmentInput", "RecordArchiveAudit", "LoadArchive"}},
 		{"busy Session", resetting(ResetAuto), hosted, true, requested, ErrSandboxResetSessionBusy, []string{"LoadDeployment", "LoadEnvironment", "LoadResetBusy"}},
 		{"forced busy Session", resetting(ResetForce), hosted, true, requested, nil,
-			[]string{"LoadDeployment", "LoadEnvironment", "LoadResetSource", "LoadProject", "FindAllocation environment", "LoadEnvironmentInput", "ExpireEnvironment environment", "LoadActiveTurn", "CancelPendingInput", "LoadEnvironmentInput", "ReleasePlacement", "RecordArchiveAudit", "LoadArchive"}},
+			[]string{"LoadDeployment", "LoadEnvironment", "LoadResetSource", "LoadProject", "FindAllocation environment", "LoadEnvironmentInput", "ExpireEnvironment environment", "FailPendingInput", "LoadActiveTurn", "CancelPendingInput", "LoadEnvironmentInput", "RecordArchiveAudit", "LoadArchive"}},
 		{"ended Environment", resetting(ResetAuto), failed, false, requested, nil, []string{"LoadDeployment", "LoadEnvironment", "LoadResetBusy", "LoadArchive"}},
 		{"another reset", resetting(ResetAuto), hosted, false, requested.Add(time.Second), ErrConflict, []string{"LoadDeployment", "LoadEnvironment"}},
 	} {

@@ -8,13 +8,17 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/execution"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/projects"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/vaults"
 )
 
 // writeInputError reports Session input admission failures. Input that the
 // Session cannot accept in its current state is the official conflict_error;
 // Idempotency-Key reuse keeps Core's local idempotency_conflict code.
 func writeInputError(w http.ResponseWriter, r *http.Request, err error) {
+	var selection *vaults.MCPCredentialSelectionError
 	switch {
+	case errors.As(err, &selection):
+		writeVaultsError(w, r, err)
 	case errors.Is(err, sessions.ErrInputPending):
 		writeError(w, http.StatusConflict, "conflict_error", "Earlier input to this Session is still pending.")
 	case errors.Is(err, sessions.ErrTurnConflict):
@@ -39,6 +43,10 @@ func writeSessionsError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusUnauthorized, "installation_authorization_invalid", sessions.ErrInstallationAuthorization.Error())
 	case errors.Is(err, sessions.ErrExecutorCredentialExists):
 		writeError(w, http.StatusConflict, "executor_credential_exists", "This executor key ID already exists. Explicitly rotate it to replace the secret.")
+	case errors.Is(err, sessions.ErrEnvironmentAttached):
+		writeError(w, http.StatusConflict, "conflict_error", "Environment is attached to another session.", "environment.environment_id")
+	case errors.Is(err, sessions.ErrEnvironmentTerminal):
+		writeError(w, http.StatusConflict, "conflict_error", "Environment has failed or expired and cannot take a session.", "environment.environment_id")
 	case errors.Is(err, sessions.ErrHostedEnvironmentFailed):
 		// Observed official status, type, code, null param and message.
 		writeError(w, http.StatusConflict, "conflict_error", "the hosted environment failed to provision")

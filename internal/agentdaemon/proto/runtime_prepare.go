@@ -41,7 +41,6 @@ type RuntimePreparePayload struct {
 	BudgetMS       int64                  `json:"budget_ms,omitempty"`
 	Step           string                 `json:"step"`
 	EnvironmentID  string                 `json:"environment_id,omitempty"`
-	SessionID      string                 `json:"session_id,omitempty"`
 	Action         string                 `json:"action,omitempty"`
 	Slot           int                    `json:"slot,omitempty"`
 	Skill          *SkillMetadata         `json:"skill,omitempty"`
@@ -61,6 +60,9 @@ type RuntimePrepareResultPayload struct {
 	Offset    int    `json:"offset,omitempty"`
 	SizeBytes int    `json:"size_bytes,omitempty"`
 	ErrorCode string `json:"error_code,omitempty"`
+	// DurationMS is the Runtime-measured time spent applying the operation. It is
+	// reported only by a terminal result of an operation that was applied.
+	DurationMS int64 `json:"duration_ms,omitempty"`
 }
 
 func ValidRuntimePrepareRequest(p RuntimePreparePayload) bool {
@@ -68,11 +70,9 @@ func ValidRuntimePrepareRequest(p RuntimePreparePayload) bool {
 		if p.BudgetMS <= 0 || p.BudgetMS > RuntimePrepareMaxBudgetMS {
 			return false
 		}
-		for _, id := range []string{p.EnvironmentID, p.SessionID} {
-			value, err := uuid.Parse(id)
-			if err != nil || value == uuid.Nil || value.String() != id {
-				return false
-			}
+		value, err := uuid.Parse(p.EnvironmentID)
+		if err != nil || value == uuid.Nil || value.String() != p.EnvironmentID {
+			return false
 		}
 		if p.Offset != 0 || len(p.Data) != 0 {
 			return false
@@ -123,7 +123,7 @@ func ValidRuntimePrepareRequest(p RuntimePreparePayload) bool {
 		encoded, err := json.Marshal(p)
 		return err == nil && len(encoded) <= RuntimePrepareMaxFrameBytes
 	}
-	if p.BudgetMS != 0 || p.EnvironmentID != "" || p.SessionID != "" || p.Action != "" || p.Slot != 0 ||
+	if p.BudgetMS != 0 || p.EnvironmentID != "" || p.Action != "" || p.Slot != 0 ||
 		p.Skill != nil || p.Plugin != nil || p.Sources != nil || p.File != nil || p.Initialization != nil || p.SizeBytes != 0 || p.SHA256 != "" {
 		return false
 	}
@@ -142,6 +142,9 @@ func ValidRuntimePrepareRequest(p RuntimePreparePayload) bool {
 // terminal category. An unknown effect can never be represented as rejection.
 func ValidRuntimePrepareResult(r RuntimePrepareResultPayload, expected string, offset, size int) bool {
 	if r.ExitCode < 0 || r.ExitCode > 255 || (r.Outcome != "failed" && r.ExitCode != 0) {
+		return false
+	}
+	if r.DurationMS < 0 || r.DurationMS > RuntimePrepareMaxBudgetMS || (r.DurationMS != 0 && r.Outcome != "completed" && r.Outcome != "failed" && r.Outcome != "unknown") {
 		return false
 	}
 	switch r.Outcome {

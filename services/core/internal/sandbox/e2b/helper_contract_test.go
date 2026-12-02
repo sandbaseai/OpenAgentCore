@@ -68,6 +68,7 @@ func validManagedExchange(data []byte) bool {
 	delete(expected, "Credential")
 	delete(expected, "Harness")
 	delete(expected, "SuspendControl")
+	delete(expected, "Egress")
 	expected["InstallationID"] = nil
 	expected["RuntimeBootstrap"] = nil
 	if workspace, present := fields["Workspace"]; present {
@@ -92,5 +93,5 @@ func validManagedExchange(data []byte) bool {
 	delete(fields, "RuntimeBootstrap")
 	data, _ = json.Marshal(fields)
 	var bootstrap sandbox.Bootstrap
-	return json.Unmarshal(data, &bootstrap) == nil && validReference(bootstrap.Reference) && validID(bootstrap.DeviceID) && validID(bootstrap.SessionID)
+	return json.Unmarshal(data, &bootstrap) == nil && validReference(bootstrap.Reference) && validID(bootstrap.DeviceID)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
@@ -22,12 +23,16 @@ type Snapshot struct {
 	ModelProviderConfigured bool                          `json:"model_provider_configured,omitempty"`
 	Agent                   v1.Agent                      `json:"agent"`
 	Environment             v1.Environment                `json:"environment"`
+	Review                  string                        `json:"review,omitempty"`
 	VaultIDs                []string                      `json:"vault_ids,omitempty"`
 	MCPCredentials          []vaults.MCPCredentialBinding `json:"mcp_credentials,omitempty"`
 }
 
 type Dispatcher struct {
 	notifications *executionNotifications
+	// waitingTurns counts the Worker's delivered Turns that wait for function
+	// results; their Sessions stay reserved but hold no execution slot.
+	waitingTurns *atomic.Int64
 	// sessionExecution runs the Session execution operations on the lease;
 	// Bind sets it from Owner.Sessions.
 	sessionExecution *sessions.ExecutionOperations
@@ -61,8 +66,9 @@ type Dispatcher struct {
 }
 
 // Credentials opens the bearer token of a Session's frozen MCP credential
-// binding.
+// binding and checks that the bound Credentials still exist.
 type Credentials interface {
+	CheckMCPCredentials(context.Context, vaults.CheckMCPCredentials) error
 	MCPBearerToken(context.Context, vaults.MCPBearerToken) (string, error)
 }
 
@@ -109,7 +115,11 @@ func (d *Dispatcher) Run(ctx context.Context, tenantID, sessionID, turnID string
 	if err := d.messageInputSupport(peer, session.Engine, snapshot, text); err != nil {
 		return sessions.Turn{}, err
 	}
-	req, err := d.executionRequest(ctx, session, snapshot, caps, bound)
+	turn, err := d.SessionsReader.GetTurn(ctx, tenantID, sessionID, turnID)
+	if err != nil {
+		return sessions.Turn{}, err
+	}
+	req, err := d.executionRequest(ctx, session, snapshot, caps, bound, turn.Settings)
 	if err != nil {
 		return sessions.Turn{}, err
 	}

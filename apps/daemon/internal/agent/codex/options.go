@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/MiniMax-AI/OpenAgentCore/apps/daemon/internal/agent"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	harnessconfiguration "github.com/MiniMax-AI/OpenAgentCore/internal/harnessconfig/codex"
 )
@@ -67,22 +68,22 @@ type SessionPlan struct {
 }
 
 // BuildSessionPlan derives a SessionPlan from the request's agent_options and
-// execution controls. It reads these agent_options keys:
+// turn settings and execution controls. It reads these agent_options keys:
 //
-//	model           string  codex model slug, e.g. "gpt-5.5"
 //	system_prompt   string  forwarded as developerInstructions
 //	model_provider  object  frozen upstream protocol, endpoint, credential and token limits
 //	harness_config  object  native parameters accepted by harnessconfig/codex
 //
 // Execution controls map one to one to native settings; see applyExecutionControls.
 // The codex binary itself is resolved via PATH only.
-func BuildSessionPlan(stateRoot, agentStateKey string, opts map[string]any, controls *proto.ExecutionControls) (SessionPlan, error) {
+func BuildSessionPlan(stateRoot, agentStateKey string, opts map[string]any, turn proto.TurnSettings, controls *proto.ExecutionControls) (SessionPlan, error) {
 	plan := SessionPlan{
 		// Harnesses run unattended: Codex never offers its ask-the-user tool,
-		// and an unreachable model host fails the Turn after the provider's
-		// bounded retries instead of waiting for the network forever.
+		// an unreachable model host fails the Turn after the provider's
+		// bounded retries instead of waiting for the network forever, and no
+		// goal starts native turns of its own after the Turn ends.
 		ExtraConfig:     [][2]string{{"tools.experimental_request_user_input.enabled", "false"}},
-		DisableFeatures: []string{"unbounded_connection_retries"},
+		DisableFeatures: []string{"unbounded_connection_retries", "goals"},
 		Cleanup:         func() {},
 	}
 
@@ -90,7 +91,7 @@ func BuildSessionPlan(stateRoot, agentStateKey string, opts map[string]any, cont
 		return plan, err
 	}
 
-	if value, present := opts["model_provider"]; present && (value == nil || stringOpt(opts, "model") == "") {
+	if value, present := opts["model_provider"]; present && (value == nil || turn.Model == "") {
 		return plan, errors.New("codex: model and complete model_provider are required")
 	}
 
@@ -98,10 +99,10 @@ func BuildSessionPlan(stateRoot, agentStateKey string, opts map[string]any, cont
 		return plan, err
 	}
 
-	plan.Model = stringOpt(opts, "model")
+	plan.Model = turn.Model
 	plan.SystemPrompt = stringOpt(opts, "system_prompt")
 
-	codexHome, err := allocCodexHome(stateRoot, agentStateKey)
+	codexHome, err := sessionDir(stateRoot, agentStateKey)
 	if err != nil {
 		return plan, err
 	}
@@ -140,7 +141,7 @@ func BuildSessionPlan(stateRoot, agentStateKey string, opts map[string]any, cont
 	}
 
 	plan.Env = env
-	applyExecutionControls(&plan, controls)
+	applyExecutionControls(&plan, turn, controls)
 	if plan.ModelProvider != "" {
 		// Pin model_provider at the CLI layer so codex skips its builtin
 		// "openai" provider — without this the [model_providers.oac]
@@ -170,11 +171,17 @@ func excludeFromShellEnvironment(plan *SessionPlan, pattern string) {
 // applyExecutionControls maps each official value to its native setting. An
 // absent control sends nothing, so Codex keeps its native default; Codex itself
 // ignores a value the selected model does not support.
-func applyExecutionControls(plan *SessionPlan, controls *proto.ExecutionControls) {
+func applyExecutionControls(plan *SessionPlan, turn proto.TurnSettings, controls *proto.ExecutionControls) {
 	set := func(key, value string) { plan.ExtraConfig = append(plan.ExtraConfig, [2]string{key, value}) }
 	if controls == nil || controls.ReasoningSummary == "" {
 		// The official default is no reasoning summary, while Codex defaults to a model-dependent one.
 		set("model_reasoning_summary", strconv("none"))
+	}
+	if turn.ReasoningEffort != "" {
+		set("model_reasoning_effort", strconv(turn.ReasoningEffort))
+	}
+	if turn.ServiceTier != "" {
+		set("service_tier", strconv(turn.ServiceTier))
 	}
 	if controls == nil {
 		return
@@ -203,15 +210,9 @@ func applyExecutionControls(plan *SessionPlan, controls *proto.ExecutionControls
 	if format := controls.OutputFormat; format != nil {
 		plan.OutputSchema = format.Schema
 	}
-	if controls.ReasoningEffort != "" {
-		set("model_reasoning_effort", strconv(controls.ReasoningEffort))
-	}
 	if controls.ReasoningSummary != "" {
 		plan.ReasoningSummary = true
 		set("model_reasoning_summary", strconv(controls.ReasoningSummary))
-	}
-	if controls.ServiceTier != "" {
-		set("service_tier", strconv(controls.ServiceTier))
 	}
 	if controls.TextVerbosity != "" {
 		set("model_verbosity", strconv(controls.TextVerbosity))
@@ -222,27 +223,14 @@ func applyExecutionControls(plan *SessionPlan, controls *proto.ExecutionControls
 // helpers
 // ---------------------------------------------------------------------------
 
-func allocCodexHome(root, agentStateKey string) (string, error) {
-	if strings.TrimSpace(agentStateKey) == "" {
-		return "", fmt.Errorf("codex: agentStateKey required for CODEX_HOME allocation")
+// sessionDir creates the Session's native state directory under root.
+func sessionDir(root, agentStateKey string) (string, error) {
+	dir, err := agent.CodexHistoryDir(root, agentStateKey)
+	if err != nil {
+		return "", err
 	}
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
-		return "", fmt.Errorf("codex: state root must be a clean absolute directory")
-	}
-	parts := strings.Split(agentStateKey, "/")
-	safeParts := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if safe := safePathPartCodex(part); safe != "" && safe != "." && safe != ".." {
-			safeParts = append(safeParts, safe)
-		}
-	}
-	if len(safeParts) == 0 {
-		return "", fmt.Errorf("codex: invalid agentStateKey %q", agentStateKey)
-	}
-	dirParts := append([]string{root, "daemon", "agent-sessions"}, safeParts...)
-	dir := filepath.Join(dirParts...)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("codex: create CODEX_HOME %s: %w", dir, err)
+		return "", fmt.Errorf("codex: create Session directory %s: %w", dir, err)
 	}
 	return dir, nil
 }
@@ -292,22 +280,6 @@ func stringOpt(opts map[string]any, key string) string {
 		return ""
 	}
 	return strings.TrimSpace(s)
-}
-
-func safePathPartCodex(runID string) string {
-	var b strings.Builder
-	for _, r := range runID {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	out := b.String()
-	if out == "" {
-		return "run"
-	}
-	return out
 }
 
 // strconv quotes a value as a TOML string. Done by reusing the JSON

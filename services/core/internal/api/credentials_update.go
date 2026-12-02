@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/metadata"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/vaults"
 	"github.com/go-chi/chi/v5"
 )
@@ -12,37 +13,37 @@ import (
 func (h *Handler) updateCredential(w http.ResponseWriter, r *http.Request) {
 	vaultID, id := chi.URLParam(r, "vault_id"), chi.URLParam(r, "credential_id")
 	raw, ok := readJSONObject(w, r)
-	if !ok {
+	if !ok || writeFieldError(w, validateBody(raw, rotateVaultCredentialParams)) {
 		return
 	}
 	var request struct {
-		Auth json.RawMessage `json:"auth"`
+		Auth     *v1.CredentialAuthReplacement `json:"auth"`
+		Metadata map[string]string             `json:"metadata"`
 	}
-	if decodeInputObject(raw, &request, "auth") != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "auth with a supported type is required.")
+	_ = json.Unmarshal(raw, &request)
+	if request.Auth == nil && request.Metadata == nil {
+		writeFieldError(w, &fieldError{message: "At least one of auth or metadata is required."})
+		return
+	}
+	if request.Auth != nil && writeFieldError(w, rejectEnvironmentVariable(request.Auth.Type)) || writeFieldError(w, metadataFieldError(metadata.Validate(request.Metadata))) {
 		return
 	}
 	var credential vaults.Credential
 	var err error
-	switch credentialAuthType(request.Auth) {
-	case "static_bearer":
-		var auth v1.CredentialAuthReplacement
-		if decodeInputObject(request.Auth, &auth, "type", "token") != nil || auth.Token == nil || *auth.Token == "" {
-			writeError(w, http.StatusBadRequest, "invalid_request", "static_bearer auth requires a nonempty string token.")
+	if request.Auth == nil {
+		credential, err = h.Vaults.UpdateCredentialMetadata(r.Context(), vaults.UpdateCredentialMetadata{TenantID: tenantID(r), VaultID: vaultID, CredentialID: id, Metadata: request.Metadata})
+	} else if auth := *request.Auth; auth.Type == "static_bearer" {
+		if writeFieldError(w, nonEmptyString("auth.token", *auth.Token)) {
 			return
 		}
-		credential, err = h.Vaults.UpdateStaticCredential(r.Context(), vaults.UpdateStaticCredential{TenantID: tenantID(r), VaultID: vaultID, CredentialID: id, Token: *auth.Token})
-	case "mcp_oauth":
-		command, parseErr := oauthCredentialUpdate(request.Auth)
-		if parseErr != nil {
-			writeVaultsError(w, r, parseErr)
+		credential, err = h.Vaults.UpdateStaticCredential(r.Context(), vaults.UpdateStaticCredential{TenantID: tenantID(r), VaultID: vaultID, CredentialID: id, Token: *auth.Token, Metadata: request.Metadata})
+	} else {
+		command, fieldErr := oauthCredentialUpdate(auth)
+		if writeFieldError(w, fieldErr) {
 			return
 		}
-		command.TenantID, command.VaultID, command.CredentialID = tenantID(r), vaultID, id
+		command.TenantID, command.VaultID, command.CredentialID, command.Metadata = tenantID(r), vaultID, id, request.Metadata
 		credential, err = h.Vaults.UpdateOAuthCredential(r.Context(), command)
-	default:
-		writeError(w, http.StatusBadRequest, "invalid_request", "auth requires type static_bearer or mcp_oauth.")
-		return
 	}
 	if err != nil {
 		writeVaultsError(w, r, err)

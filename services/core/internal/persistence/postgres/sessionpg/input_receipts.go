@@ -28,7 +28,7 @@ func (s *Store) GetInputReceipts(ctx context.Context, tenantID, sessionID, key s
 		if err := visibleSession(ctx, q, tenant, session); err != nil {
 			return err
 		}
-		if err := sessions.ValidateInputKey(key); err != nil {
+		if err := sessions.ValidateIdempotencyKey(key); err != nil {
 			return err
 		}
 		rows, err := q.ReadInputReceiptBatch(ctx, sqlc.ReadInputReceiptBatchParams{SessionID: session, IdempotencyKey: key})

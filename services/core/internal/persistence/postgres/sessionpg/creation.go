@@ -15,6 +15,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/identity"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/auditpg"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/filepg"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/pgunit"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/placementpg"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/skillpg"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
@@ -72,15 +73,21 @@ func (s *Store) FindCreation(ctx context.Context, tenantID, key string) (session
 // caller named it, which binds the sealed model execution and the audit.
 type creationTx struct {
 	SessionTx
-	tenantID string
-	tx       pgx.Tx
-	cipher   *credentialcrypto.Cipher
+	// environment is the Session's Environment once CreateEnvironment ran.
+	environment pgtype.UUID
+	tenantID    string
+	tx          pgx.Tx
+	cipher      *credentialcrypto.Cipher
 }
 
 func (t *creationTx) UpsertSession(ctx context.Context, session sessions.NewSession) (sessions.Creation, error) {
+	stored, _, err := sessions.SplitEnvironment(session.Configuration)
+	if err != nil {
+		return sessions.Creation{}, err
+	}
 	params := sqlc.CreateSessionParams{
 		ID: pgtype.UUID{Bytes: uuid.New(), Valid: true}, TenantID: t.tenant, Engine: session.Engine,
-		Metadata: session.Metadata, IdempotencyKey: session.Key, RequestHash: session.RequestHash, Configuration: session.Configuration,
+		Metadata: session.Metadata, IdempotencyKey: session.Key, RequestHash: session.RequestHash, Configuration: stored,
 		CreatorKind: pgtype.Text{String: session.Creator.Kind, Valid: true}, CreatorID: pgtype.Text{String: session.Creator.ID, Valid: true},
 	}
 	if session.IntentHash != nil {
@@ -94,8 +101,8 @@ func (t *creationTx) UpsertSession(ctx context.Context, session sessions.NewSess
 		return sessions.Creation{}, storable(err)
 	}
 	t.session = row.ID
-	stored, err := sessionFromRow(row)
-	return sessions.Creation{Session: stored, Created: row.ID == params.ID, Cursor: row.EventSequence}, err
+	created, err := sessionFromRow(row)
+	return sessions.Creation{Session: created, Created: row.ID == params.ID, Cursor: row.EventSequence}, err
 }
 
 func (t *creationTx) LockDeployment(ctx context.Context) (placement.Deployment, error) {
@@ -164,12 +171,12 @@ func (t *creationTx) SaveInitialFiles(ctx context.Context, initial []environment
 		size := int64(len(body))
 		metadata[i].ID = id.String()
 		metadata[i].SizeBytes = &size
-		encrypted, err := t.cipher.SealEnvironmentFile(body, fileBinding(t.tenant, t.session, id.String()))
+		encrypted, err := t.cipher.SealEnvironmentFile(body, fileBinding(t.tenant, t.environment, id.String()))
 		if err != nil {
 			return fmt.Errorf("seal initial file: %w", err)
 		}
 		if err := t.q.CreateInitialEnvironmentFile(ctx, sqlc.CreateInitialEnvironmentFileParams{
-			ID: pgtype.UUID{Bytes: id, Valid: true}, SessionID: t.session, Position: int32(i), Path: f.Path, SizeBytes: size, Contents: encrypted,
+			ID: pgtype.UUID{Bytes: id, Valid: true}, EnvironmentID: t.environment, Position: int32(i), Path: f.Path, SizeBytes: size, Contents: encrypted,
 		}); err != nil {
 			return storable(err)
 		}
@@ -178,7 +185,7 @@ func (t *creationTx) SaveInitialFiles(ctx context.Context, initial []environment
 	if err != nil {
 		return err
 	}
-	return storable(t.q.SetSessionInitialFileMetadata(ctx, sqlc.SetSessionInitialFileMetadataParams{ID: t.session, Column2: encoded}))
+	return storable(t.q.SetEnvironmentInitialFileMetadata(ctx, sqlc.SetEnvironmentInitialFileMetadataParams{ID: t.environment, Column2: encoded}))
 }
 
 func (t *creationTx) SaveSetup(ctx context.Context, setup environmentconfig.Setup) error {
@@ -186,14 +193,14 @@ func (t *creationTx) SaveSetup(ctx context.Context, setup environmentconfig.Setu
 	if err != nil {
 		return err
 	}
-	encrypted, err := t.cipher.SealEnvironmentSetup(plaintext, setupBinding(t.tenant, t.session))
+	encrypted, err := t.cipher.SealEnvironmentSetup(plaintext, setupBinding(t.tenant, t.environment))
 	if err != nil {
 		return fmt.Errorf("seal environment setup: %w", err)
 	}
-	if err := t.q.CreateEnvironmentSetup(ctx, sqlc.CreateEnvironmentSetupParams{SessionID: t.session, Contents: encrypted}); err != nil {
+	if err := t.q.CreateEnvironmentSetup(ctx, sqlc.CreateEnvironmentSetupParams{EnvironmentID: t.environment, Contents: encrypted}); err != nil {
 		return err
 	}
-	params := sqlc.SetSessionSetupMetadataParams{ID: t.session}
+	params := sqlc.SetEnvironmentSetupMetadataParams{ID: t.environment}
 	for _, field := range []struct {
 		target *[]byte
 		value  any
@@ -207,15 +214,65 @@ func (t *creationTx) SaveSetup(ctx context.Context, setup environmentconfig.Setu
 			return err
 		}
 	}
-	return storable(t.q.SetSessionSetupMetadata(ctx, params))
+	return storable(t.q.SetEnvironmentSetupMetadata(ctx, params))
 }
 
-func (t *creationTx) CreateEnvironment(ctx context.Context) (string, error) {
-	id := uuid.New()
-	if err := t.q.CreateEnvironment(ctx, sqlc.CreateEnvironmentParams{ID: pgtype.UUID{Bytes: id, Valid: true}, SessionID: t.session}); err != nil {
+func (t *creationTx) CreateEnvironment(ctx context.Context, configuration json.RawMessage, prepared bool) (string, error) {
+	if err := t.insertEnvironment(ctx, sqlc.CreateEnvironmentParams{Configuration: configuration, Prepared: prepared}); err != nil {
 		return "", err
 	}
-	return id.String(), nil
+	if err := t.q.AttachSessionEnvironment(ctx, sqlc.AttachSessionEnvironmentParams{ID: t.session, EnvironmentID: t.environment}); err != nil {
+		return "", err
+	}
+	return optionalID(t.environment), nil
+}
+
+func (t *creationTx) AttachEnvironment(ctx context.Context, environment string) error {
+	id := pgunit.PathID(environment)
+	if _, err := t.q.LockEnvironment(ctx, sqlc.LockEnvironmentParams{TenantID: t.tenant, ID: id}); err != nil {
+		return notFound(err)
+	}
+	// A statement after the lock sees any attachment committed while waiting.
+	row, err := t.q.GetEnvironment(ctx, sqlc.GetEnvironmentParams{TenantID: t.tenant, ID: id})
+	if err != nil {
+		return notFound(err)
+	}
+	switch {
+	case row.AttachedSessionID.Valid:
+		return sessions.ErrEnvironmentAttached
+	case row.Environment.Status == "failed" || row.Environment.Status == "expired":
+		return sessions.ErrEnvironmentTerminal
+	}
+	t.environment = id
+	if err := t.q.AttachSessionEnvironment(ctx, sqlc.AttachSessionEnvironmentParams{ID: t.session, EnvironmentID: id}); err != nil {
+		return err
+	}
+	// A Runtime that already connected to the Environment serves this Session.
+	device, err := t.q.GetEnvironmentDevice(ctx, sqlc.GetEnvironmentDeviceParams{TenantID: t.tenant, EnvironmentID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = t.q.BindHostedSessionDevice(ctx, sqlc.BindHostedSessionDeviceParams{TenantID: t.tenant, ID: t.session, ID_2: device.ID})
+	return err
+}
+
+// notFound maps a missing row to sessions.ErrNotFound.
+func notFound(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sessions.ErrNotFound
+	}
+	return err
+}
+
+// insertEnvironment inserts the Environment with a new ID, which the later
+// preparation steps act on.
+func (t *creationTx) insertEnvironment(ctx context.Context, params sqlc.CreateEnvironmentParams) error {
+	t.environment = pgtype.UUID{Bytes: uuid.New(), Valid: true}
+	params.ID, params.TenantID = t.environment, t.tenant
+	return t.q.CreateEnvironment(ctx, params)
 }
 
 func (t *creationTx) PruneChanges(ctx context.Context) error {

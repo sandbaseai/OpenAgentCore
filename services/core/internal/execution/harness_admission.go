@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/runtimebootstrap"
 
+	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/harnessconfig"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
@@ -49,6 +50,9 @@ func validateDeclaredConfiguration(declaration harnessconfig.Declaration, snapsh
 			return admissionError(err)
 		}
 	}
+	if err := rejectUnsupportedAgentOptions(snapshot.Agent); err != nil {
+		return err
+	}
 	tools, err := executionTools(snapshot.Agent.Tools)
 	if err != nil {
 		return err
@@ -57,6 +61,10 @@ func validateDeclaredConfiguration(declaration harnessconfig.Declaration, snapsh
 		return err
 	}
 	if err := declaration.ValidateExecutionControls(executionControls(snapshot.Agent, tools)); err != nil {
+		return err
+	}
+	bound := sessions.TurnSettings{Model: snapshot.Agent.Model, ReasoningEffort: snapshot.Agent.Reasoning.Effort, ServiceTier: snapshot.Agent.ServiceTier, Review: snapshot.Review}
+	if err := declaration.ValidateTurnSettings(turnSettings(bound)); err != nil {
 		return err
 	}
 	request := proto.PromptRequestPayload{ToolSearch: tools.Search, FunctionTools: tools.Functions}
@@ -104,6 +112,35 @@ func validateDeclaredInputs(declaration harnessconfig.Declaration, inputs []sess
 			if err := declaration.ValidateFunctionResult(result); err != nil {
 				return admissionError(err)
 			}
+		}
+	}
+	return nil
+}
+
+// rejectUnsupportedAgentOptions refuses the official settings no Harness has a native home for.
+// A Harness gains one by declaring it together with its pass-through to the native side.
+func rejectUnsupportedAgentOptions(agent v1.Agent) error {
+	var compaction struct {
+		Async bool `json:"async"`
+	}
+	var experimental struct {
+		TimeAwareness bool `json:"time_awareness"`
+	}
+	_ = json.Unmarshal(agent.Compaction, &compaction)
+	_ = json.Unmarshal(agent.Experimental, &experimental)
+	if compaction.Async {
+		return errors.New("compaction.async=true is not supported.")
+	}
+	if experimental.TimeAwareness {
+		return errors.New("experimental.time_awareness=true is not supported.")
+	}
+	for _, raw := range agent.Tools {
+		var tool struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(raw, &tool)
+		if tool.Type == "automations" || tool.Type == "computer_use" {
+			return fmt.Errorf("The %s tool is not supported.", tool.Type)
 		}
 	}
 	return nil

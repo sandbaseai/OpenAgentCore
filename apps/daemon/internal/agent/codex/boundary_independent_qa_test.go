@@ -43,7 +43,7 @@ func TestQANativeBoundaryActualLifecycle(t *testing.T) {
 			rejectedCtx, reject := context.WithCancel(ctx)
 			reject()
 			out := make(chan proto.Envelope, 20)
-			if turn, err := e.StartTurn(rejectedCtx, "rejected", proto.TextInput("answer"), out); turn != nil || err == nil {
+			if turn, err := e.StartTurn(rejectedCtx, "rejected", proto.TurnSettings{}, proto.TextInput("answer"), out); turn != nil || err == nil {
 				t.Fatal("rejection changed")
 			}
 			if len(qaBoundaryRows(t, logs.String())) != 0 {
@@ -53,7 +53,7 @@ func TestQANativeBoundaryActualLifecycle(t *testing.T) {
 			if mode == "cancel" {
 				input = "hold"
 			}
-			turn, startErr := e.StartTurn(ctx, "qa-run", proto.TextInput(input), out)
+			turn, startErr := e.StartTurn(ctx, "qa-run", proto.TurnSettings{}, proto.TextInput(input), out)
 			if turn == nil {
 				t.Fatal("missing owner", startErr)
 			}

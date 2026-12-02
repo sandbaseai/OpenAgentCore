@@ -39,17 +39,27 @@ func (t *deletionTx) ApplyDeletion(ctx context.Context) error {
 	if err := t.q.DeleteSessionArtifacts(ctx, t.session); err != nil {
 		return err
 	}
-	if err := t.q.ReleaseUnallocatedRuntimePlacement(ctx, t.session); err != nil {
+	// Detaching starts the idle clock of a standalone Environment's compute, and
+	// ends an Environment whose compute was released or is being removed while the
+	// Session held it.
+	environment, err := t.q.GetSessionEnvironmentID(ctx, t.session)
+	if err != nil {
 		return err
 	}
-	return t.q.MarkSessionDeleted(ctx, t.session)
+	if err := t.q.RecordStandaloneActivity(ctx, environment); err != nil {
+		return err
+	}
+	if err := t.q.MarkSessionDeleted(ctx, t.session); err != nil {
+		return err
+	}
+	return t.q.EndUnattachedStandaloneEnvironment(ctx, environment)
 }
 
 func (t *deletionTx) RecordDeletionAudit(ctx context.Context) error {
 	return auditpg.RecordWriteAudit(ctx, t.q, t.tenantID, writeaudit.ActionDelete, writeaudit.ResourceSession, uuid.UUID(t.session.Bytes).String(), "")
 }
 
-func (s *Store) UpdateSessionMetadata(ctx context.Context, tenantID, sessionID string, encoded []byte) (sessions.Session, error) {
+func (s *Store) UpdateSession(ctx context.Context, tenantID, sessionID string, encoded []byte, configure sessions.ConfigureSession) (sessions.Session, error) {
 	tenant, err := parseID(tenantID)
 	if err != nil {
 		return sessions.Session{}, err
@@ -57,8 +67,33 @@ func (s *Store) UpdateSessionMetadata(ctx context.Context, tenantID, sessionID s
 	var session sessions.Session
 	err = s.units.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := sqlc.New(tx)
-		row, err := q.UpdateSessionMetadata(ctx, sqlc.UpdateSessionMetadataParams{TenantID: tenant, ID: pgunit.PathID(sessionID), Metadata: encoded})
+		current, err := q.LockVisibleSession(ctx, sqlc.LockVisibleSessionParams{TenantID: tenant, ID: pgunit.PathID(sessionID)})
 		if err != nil {
+			return err
+		}
+		configuration := current.Configuration
+		if configure != nil {
+			// configure sees the Session's whole snapshot; the Environment's
+			// part stays with the Environment.
+			snapshot, err := environmentSnapshot(ctx, q, tenant, current.ID, current.Configuration)
+			if err != nil {
+				return err
+			}
+			if snapshot, err = configure(current.Engine, snapshot); err != nil {
+				return err
+			}
+			if configuration, _, err = sessions.SplitEnvironment(snapshot); err != nil {
+				return err
+			}
+		}
+		if encoded == nil {
+			encoded = current.Metadata
+		}
+		row, err := q.UpdateSession(ctx, sqlc.UpdateSessionParams{TenantID: tenant, ID: current.ID, Configuration: configuration, Metadata: encoded})
+		if err != nil {
+			return err
+		}
+		if err := q.MarkSessionModelSource(ctx, sqlc.MarkSessionModelSourceParams{SessionID: row.ID, Before: current.Configuration, After: configuration}); err != nil {
 			return err
 		}
 		if err := auditpg.RecordWriteAudit(ctx, q, tenantID, writeaudit.ActionUpdate, writeaudit.ResourceSession, uuid.UUID(row.ID.Bytes).String(), ""); err != nil {
@@ -74,7 +109,7 @@ func (s *Store) UpdateSessionMetadata(ctx context.Context, tenantID, sessionID s
 		return sessions.Session{}, sessions.ErrNotFound
 	}
 	if err != nil {
-		return sessions.Session{}, fmt.Errorf("update session metadata: %w", err)
+		return sessions.Session{}, fmt.Errorf("update session: %w", err)
 	}
 	return session, nil
 }

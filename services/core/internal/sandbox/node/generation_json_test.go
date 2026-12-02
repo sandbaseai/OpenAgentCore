@@ -139,8 +139,8 @@ func TestNodeBootstrapRejectsAmbiguousHarness(t *testing.T) {
 			t.Fatal("ambiguous selection reached dispatch", replacement)
 		}
 	}
-	if _, err := decodeFrame([]byte(strings.Replace(good, `"Harness":"codex",`, "", 1))); err == nil {
-		t.Fatal("missing Harness accepted")
+	if _, err := decodeFrame([]byte(strings.Replace(good, `"Harness":"codex",`, "", 1))); err != nil {
+		t.Fatal("standalone bootstrap without selected Harness rejected", err)
 	}
 }
 

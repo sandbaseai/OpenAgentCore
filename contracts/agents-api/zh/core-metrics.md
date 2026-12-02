@@ -1,7 +1,7 @@
 ---
 title: "Core 指标"
 source: contracts/agents-api/core-metrics.md
-source_hash: f56dbec44356db8b264c373076dc464b6536ff3f047e9a418eebdf8f43a2f22a
+source_hash: ac2acb3cf41f65620038bbd99272bf0b5b3c55323cf710f4821f0cb4f0190470
 ---
 
 `GET /core/v1/metrics?range=1h|6h|24h|7d` 报告 Core 自身的健康状况：进程、执行队列与槽位、PostgreSQL 和后台任务。它要求 Core 密钥（[Core 管理 API](admin-api.md)）。
@@ -35,7 +35,7 @@ source_hash: f56dbec44356db8b264c373076dc464b6536ff3f047e9a418eebdf8f43a2f22a
 | `service.revision` | 构建时注入的完整源代码提交；未注入时为 null |
 | `service.started_at` | 进程初始化时间 |
 | `service.execution_owner` | 此进程是否持有执行 worker 的数据库租约 |
-| `execution.slots_in_use`, `execution.slots_total` | 执行 worker 的活动 Session 预留数量及容量：[`OAC_EXECUTION_CONCURRENCY`](../../../docs/zh/configuration.md#settings)。Environment 输入、Turn 和文件工作共享槽位；不统计原生 Harness 子进程 |
+| `execution.slots_in_use`, `execution.slots_total` | 执行 worker 已占用的执行槽位及其容量：[`OAC_EXECUTION_CONCURRENCY`](../../../docs/zh/configuration.md#settings)。Environment 输入、Turn 和文件工作共享槽位。等待函数结果的 Turn 在恢复前不占槽位，因此恢复的 Turn 可能让占用数短暂超过容量。不统计原生 Harness 子进程 |
 | `execution.queued_turns`, `execution.in_progress_turns` | 处于相应状态的根 Turn，包括已删除 Session 的 Turn。不统计 Subagent Turn 和为准备中 Environment 预留的输入 |
 | `execution.waiting_for_daemon` | Session 设备未连接的排队 Turn |
 | `execution.oldest_queued_seconds` | 最早排队 Turn 自 `created_at` 起的年龄 |
@@ -59,12 +59,13 @@ Core 解析自身的 cgroup，包括嵌套与子树挂载，并报告该 cgroup 
 
 ## 后台任务 {#background-jobs}
 
-`jobs` 列出 `scheduler`、`runtime_sampler`、`history_cleanup` 和 `audit_cleanup`。每项包含 `status`（首次运行前为 `unknown`，之后为 `ok`、`failing`，循环禁用或结束时为 `stopped`）、`last_run_at`（上次一轮结束时间）、`processed` 和 `failed`，后两者描述上次一轮。
+`jobs` 列出 `scheduler`、`runtime_sampler`、`automation_delivery`、`history_cleanup` 和 `audit_cleanup`。每项包含 `status`（首次运行前为 `unknown`，之后为 `ok`、`failing`，循环禁用或结束时为 `stopped`）、`last_run_at`（上次一轮结束时间）、`processed` 和 `failed`，后两者描述上次一轮。
 
 - scheduler 的 `processed` 统计上次轮询选中的 Turn 和 Environment 工作。
 - Runtime sampler 的 `processed` 和 `failed` 统计上次扫描成功观察和未能观察的目标。
+- Automation 投递任务的 `processed` 统计上一轮记录的触发和结算的 invocation 数；`failed` 统计存储失败和 panic 的投递。永久失败的 invocation 是已结算的记录，不计入。
 - 清理任务的 `processed` 统计删除的行数。
-- scheduler 和清理任务失败时，`processed` 为 null，`failed` 为 1；`failed` 不估算丢失行数或失败 Turn 数量。
+- scheduler、Automation 投递任务和清理任务失败时，`processed` 为 null，`failed` 为 1；`failed` 不估算丢失行数或失败 Turn 数量。
 
 ## Terminal Turn statistics
 

@@ -1,10 +1,10 @@
 ---
 title: "Runtime 可观测性"
 source: contracts/agents-api/runtime-observability.md
-source_hash: ad9a77b89419fa0e5ff678eeb9de3f98204f5cc6592d91fdd5d98004783a108a
+source_hash: 00325e1718453649d3722886334a80370112d28bb51a2334b6135ae1f9350e5d
 ---
 
-这是面向贡献者的契约，规定 Core 如何观测 Runtime 并保留其历史。路由和响应字段见 [Runtime telemetry API](runtime-observability-api.md)。代码位于 `services/core/internal/runtimeobs`（解析、源、采样器和导出）、`internal/runtimehistory`（历史查询和 PostgreSQL 存储）以及 `internal/runtimeobs/otlpexporter`。
+这是面向贡献者的契约，规定 Core 如何观测 Runtime 并保留其历史。路由和响应字段见 [Runtime telemetry API](runtime-observability-api.md)。代码位于 `services/core/internal/runtimeobs`（解析、源、采样器和导出）、`services/core/internal/runtimehistory`（历史查询和 PostgreSQL 存储）以及 `services/core/internal/runtimeobs/otlpexporter`。
 
 观测属于遥测数据。它们绝不会创建、续期、唤醒、恢复或停止计算，绝不会影响 Session 活动，也绝不会决定空闲时间、挂起、准入或执行结果。
 
@@ -20,13 +20,13 @@ none:        tenant_id -> session_id (no Session-owned Runtime instance)
 
 解析器（`services/core/internal/deployment/observation.go`）从数据库中读取 Session、其 Environment、当前分配以及 Session 的实测使用量。Session、守护进程连接、进程、容器和原生 Harness Session 是不同身份，彼此绝不能替代。
 
-托管 Docker、microsandbox 和 E2B 分配均会被观测。`none` 和 `self_hosted` Session 为 `unsupported`；Core 绝不会将共享主机统计信息归属于 `environment:none` Session。
+托管 microsandbox、E2B 和 OpenSandbox 分配均会被观测。`none` 和 `self_hosted` Session 为 `unsupported`；Core 绝不会将共享主机统计信息归属于 `environment:none` Session。
 
 每个托管分配都通过部署所选的沙箱提供商读取；该提供商在返回数值前会验证分配的 installation（`provider_key`）以及分配标签或等效所有权数据。在读取任何提供商之前，部分行的结果由分配状态决定：处于 `creating` 状态或尚无分配时得到 `allocation_pending`，处于 `cleanup_pending` 或 `released` 状态时得到 `runtime_not_running`。提供商读取超出截止时间时得到 `sample_timeout`，返回未运行结果时得到 `runtime_not_running`，返回不可用结果时得到 `sample_unavailable`。任何其他错误、所有权不匹配或无效采样都会使读取失败。
 
 `Observe` 属于 [沙箱提供商协议](../../../docs/zh/sandbox-provider.md)；`services/core/internal/runtimeobs/source.go` 负责观测类型以及提供商的 `Source` 视图。Core 每页只加载一次所选提供商及其注册 kind，并在该页的每次读取中使用同一不可变提供商，用 `Observe` 读取每个运行中的目标。没有选择时，加载返回类型化的 `ErrUnavailable`，从而生成不含提供商类型的 `sample_unavailable`。其他加载错误遵循上述提供商读取错误规则。
 
-观测的提供商类型即该注册 kind：`docker`、`microsandbox` 或 `e2b`。重新配置会影响后续页面，但无法更改正在处理页面所选定的提供商类型或提供商。Generation 路由器仍会通过每个分配记录的部署代次解析该分配。
+观测的提供商类型即该注册 kind：`microsandbox` 或 `e2b`。重新配置会影响后续页面，但无法更改正在处理页面所选定的提供商类型或提供商。Generation 路由器仍会通过每个分配记录的部署代次解析该分配。
 
 ## 采样语义 {#sample-semantics}
 
@@ -34,19 +34,13 @@ none:        tenant_id -> session_id (no Session-owned Runtime instance)
 
 - `observed_at`，即提供商的观测时间；以及 `started_at`，即当前计算实例启动周期的开始时间；
 - 累计 CPU 秒数，以及以核心数计的已配置 CPU 容量；
-- 提供商报告的 CPU 利用率比率，仅适用于不提供累计 CPU 时间的提供商（E2B）；
+- 提供商报告的 CPU 利用率比率，仅适用于不提供累计 CPU 时间的提供商（E2B、OpenSandbox）；
 - 当前内存使用量，以及以字节计的内存限制；
 - 当前磁盘使用量和容量，以字节计，且仅在提供商报告这些值时提供（E2B）。
 
 每项测量都是可选的。存在的零值表示观测到零；缺失值表示不可用，绝不会显示或聚合为零。Core 会拒绝以下采样：`observed_at` 晚于 Core 自身时钟，`started_at` 晚于 `observed_at`，或任一值为负数、非有限值、容量或限制值为零，或超出 JSON 安全整数范围。
 
-`lifecycle_state` 根据 Core 记录中的分配状态和计算阶段派生，绝不会从采样派生：没有分配或状态为 `creating` 时为 `pending`；状态为 `running` 且计算阶段为 `running` 或 `disabled` 时为 `active`；`suspended` 为 `sleeping`；`quiescing`、`suspending`、`restoring` 或 `waking` 为 `transitioning`；`cleanup_pending` 和 `released` 为 `stopped`。
-
 ## 提供商映射 {#provider-mapping}
-
-### Docker {#docker}
-
-对所属容器进行一次非流式 Inspect 和 Stats 读取。累计 CPU 时间来自 cgroup 计数器，内存使用量来自当前 cgroup 使用量，CPU 和内存容量来自容器配置的容量限制。容器的 `StartedAt` 是本次计算实例启动周期的开始时间，因此重启容器会重置计算运行时长。容器缺失或已停止时为 `runtime_not_running`。磁盘为 null。
 
 ### microsandbox {#microsandbox}
 
@@ -66,6 +60,19 @@ Core 用一次 helper `observe` 请求读取一个分配：读取私有回执中
 | `diskUsed`、`diskTotal` | 磁盘使用量和容量；仅当两者都存在且总量非零时保留 |
 
 E2B 不报告累计 CPU 时间，因此 CPU 秒数保持为 null。`observed_at` 为 E2B 的时间点；比 Core 时钟最多领先 30 秒的时间点按 Core 时间记录，领先幅度更大时则为 `sample_unavailable`。未出现在运行列表中的 sandbox 为 `runtime_not_running`。时间点缺失或格式错误、列表存在歧义以及 E2B API 失败（包括 key 被拒绝）均为 `sample_unavailable`。
+
+### OpenSandbox {#opensandbox}
+
+Core 按所有权元数据列出该分配的 sandbox，并通过 OpenSandbox 服务器的代理读取 execd 的 `GET /metrics`。它绝不会续期或更改 sandbox。[OpenSandbox adapter 指南](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/services/core/deploy/opensandbox/README.md)说明了该 adapter。
+
+| execd 值 | 采样字段 |
+| --- | --- |
+| `cpu_used_pct / 100` | CPU 利用率比率 |
+| `cpu_count` | CPU 容量 |
+| `mem_used_mib`、`mem_total_mib` | 内存使用量和限制，以字节计 |
+| Sandbox `createdAt` | `started_at` |
+
+execd 不报告累计 CPU 时间和磁盘，因此 CPU 秒数和磁盘保持为 null。`observed_at` 为 execd 的 `timestamp`，领先 Core 时钟的 30 秒规则与 E2B 相同。缺失或未运行的 sandbox 为 `runtime_not_running`。读取失败或格式错误为 `sample_unavailable`。
 
 ## 读取预算 {#read-budgets}
 
@@ -89,7 +96,7 @@ CPU 静默状态、心跳时龄和连接状态都不是空闲时间。
 
 采样器在启动时扫描一次，此后每次扫描结束后再经过一个采样间隔再次扫描。一次扫描按 Session ID 顺序，对未删除、状态为 `openai_hosted` 且没有已释放分配的 Session 执行 keyset 扫描。它通过与当前读取相同的解析器和源，以 32 个 Session 为一页进行读取，并发数为 8，每个源时限为 2 秒。采样器在每页之前以及扫描期间每 100 ms 检查租约；失去所有权时取消进行中的读取；将每条记录交给导出之前再次检查租约。失败的行不会停止扫描；未完成的扫描会在下一个间隔重复。
 
-每次观测，无论来自当前读取还是周期采集，都会标记采集源 `on_read` 或 `periodic`，并放入每个导出器的有界队列。队列已满时会丢弃记录；该记录将成为缺失采样，而绝不会成为零。PostgreSQL 历史存储和可选 OTLP 导出器使用彼此独立的队列，因此导出器故障不会延迟本地历史记录或执行。[Runtime 历史文件](../../../docs/zh/configuration.md#runtime-history-file) 用于设置采样间隔、队列容量、超时和 OTLP 目标。
+每次观测，无论来自当前读取还是周期采集，都会标记采集源 `on_read` 或 `periodic`，并放入每个导出器的有界队列。队列已满时会丢弃记录；该记录将成为缺失采样，而绝不会成为零。PostgreSQL 历史存储和可选 OTLP 导出器使用彼此独立的队列，因此导出器故障不会延迟本地历史记录或执行。导出器每次开始失败时记录一条警告，只包含导出器和结果类别，不包含其错误文本。[Runtime 历史文件](../../../docs/zh/configuration.md#runtime-history-file) 用于设置采样间隔、队列容量、超时和 OTLP 目标。
 
 ### 存储的历史记录 {#stored-history}
 
@@ -117,7 +124,7 @@ PostgreSQL 存储仅保留周期性的 `openai_hosted` 记录，因此 API 读�
 | --- | --- | --- |
 | `agents.runtime.cpu.usage` | 单调累积和，秒 | 累计 CPU 计数器 |
 | `agents.runtime.cpu.capacity` | Gauge，核心数 | 已配置的 CPU 容量 |
-| `agents.runtime.cpu.utilization` | Gauge，比率 | 提供商报告的 CPU 占比（E2B） |
+| `agents.runtime.cpu.utilization` | Gauge，比率 | 提供商报告的 CPU 占比（E2B、OpenSandbox） |
 | `agents.runtime.memory.usage` | Gauge，字节 | 内存使用量 |
 | `agents.runtime.memory.limit` | Gauge，字节 | 内存限制 |
 | `agents.session.tokens.input` | Gauge，token | 实测 Session 输入 token |

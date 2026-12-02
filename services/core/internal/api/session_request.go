@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"unicode/utf8"
 
 	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/environmentconfig"
@@ -14,14 +16,11 @@ import (
 // otherwise erase it. The embedded wire type retains strict nested decoding.
 type decodedSessionRequest struct {
 	v1.CreateSessionRequest
-	Execution   json.RawMessage    `json:"x_agents_core"`
-	Input       json.RawMessage    `json:"input"`
-	Agent       json.RawMessage    `json:"agent"`
-	AgentID     json.RawMessage    `json:"agent_id"`
-	Environment json.RawMessage    `json:"environment"`
-	Stream      json.RawMessage    `json:"stream"`
-	Metadata    map[string]*string `json:"metadata"`
-	VaultIDs    json.RawMessage    `json:"vault_ids"`
+	Execution   json.RawMessage `json:"x_agents_core"`
+	Input       json.RawMessage `json:"input"`
+	Agent       json.RawMessage `json:"agent"`
+	Environment json.RawMessage `json:"environment"`
+	VaultIDs    json.RawMessage `json:"vault_ids"`
 }
 
 type sessionRequest struct {
@@ -35,14 +34,54 @@ type sessionRequest struct {
 	harnessConfigSource   v1.ExecutionSource
 	resolvedHarnessConfig json.RawMessage
 	v1.CreateSessionRequest
-	Input               json.RawMessage
+	Input json.RawMessage
+	// environmentID names the standalone Environment the Session attaches to.
+	environmentID       string
 	templateID          string
 	templateEnvironment json.RawMessage
 	agentFields         map[string]json.RawMessage
 }
 
+// decodeEnvironment decodes the request's environment object and the
+// preparation input it carries. The Session surface (extension) also accepts
+// self_hosted Templates and x_agents_core.environment.
+func (input *sessionRequest) decodeEnvironment(raw json.RawMessage, extension bool) error {
+	if extension {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil {
+			id, err := attachedEnvironment(fields, input.XAgentsCore)
+			if err != nil || id != "" {
+				// The attached Environment's own configuration replaces this
+				// placeholder when the Session is planned.
+				input.environmentID, input.originalEnvironment, input.Environment = id, raw, &v1.Environment{Type: "openai_hosted"}
+				return err
+			}
+		}
+	}
+	canonicalEnvironment, err := preparationEnvironmentInput(raw, input.XAgentsCore)
+	if err != nil {
+		return err
+	}
+	input.originalEnvironment = raw
+	var environmentFields map[string]json.RawMessage
+	if json.Unmarshal(canonicalEnvironment, &environmentFields) != nil {
+		return sessions.ErrInvalidInput
+	}
+	if input.initialization, err = decodeEnvironmentSetup(environmentFields); err != nil {
+		return err
+	}
+	if input.initialFiles, err = decodeInitialFiles(environmentFields["files"]); err != nil {
+		return err
+	}
+	input.Environment, input.templateID, input.templateEnvironment, err = decodePreparationTemplate(canonicalEnvironment, extension)
+	return err
+}
+
 func (request decodedSessionRequest) validated() (sessionRequest, error) {
 	input := sessionRequest{CreateSessionRequest: request.CreateSessionRequest, Input: request.Input}
+	if request.AgentID != nil && utf8.RuneCountInString(*request.AgentID) > 64 {
+		return input, &fieldError{param: "agent_id", message: fmt.Sprintf("Invalid 'agent_id': string too long. Expected a string with maximum length 64, but got a string with length %d instead.", utf8.RuneCountInString(*request.AgentID))}
+	}
 	if len(request.Execution) > 0 && !bytes.Equal(bytes.TrimSpace(request.Execution), []byte("null")) {
 		if decodeInputObject(request.Execution, &input.XAgentsCore, "model_provider", "harness_config", "environment") != nil {
 			return input, sessions.ErrInvalidInput
@@ -62,10 +101,6 @@ func (request decodedSessionRequest) validated() (sessionRequest, error) {
 		}
 		input.VaultIDs = append(input.VaultIDs, *id)
 	}
-	canonicalEnvironment, err := preparationEnvironmentInput(request.Environment, input.XAgentsCore)
-	if err != nil {
-		return input, err
-	}
 	if input.XAgentsCore != nil && len(input.XAgentsCore.Environment) > 0 {
 		var ext struct {
 			ComputeProfile string `json:"compute_profile"`
@@ -73,21 +108,7 @@ func (request decodedSessionRequest) validated() (sessionRequest, error) {
 		_ = json.Unmarshal(input.XAgentsCore.Environment, &ext)
 		input.computeProfile = ext.ComputeProfile
 	}
-	input.originalEnvironment = request.Environment
-	var environmentFields map[string]json.RawMessage
-	if json.Unmarshal(canonicalEnvironment, &environmentFields) != nil {
-		return input, sessions.ErrInvalidInput
-	}
-	input.initialization, err = decodeEnvironmentSetup(environmentFields)
-	if err != nil {
-		return input, err
-	}
-	input.initialFiles, err = decodeInitialFiles(environmentFields["files"])
-	if err != nil {
-		return input, err
-	}
-	input.Environment, input.templateID, input.templateEnvironment, err = decodePreparationTemplate(canonicalEnvironment, true)
-	if err != nil {
+	if err := input.decodeEnvironment(request.Environment, true); err != nil {
 		return input, err
 	}
 	if len(request.Agent) > 0 {
@@ -95,25 +116,13 @@ func (request decodedSessionRequest) validated() (sessionRequest, error) {
 		if err := validateSessionAgent(request.Agent); err != nil {
 			return input, err
 		}
-		if decodeInputObject(request.Agent, &input.Agent, "model", "instructions", "multi_agent", "reasoning", "service_tier", "text", "tools", "x_agents_core") != nil {
+		if decodeInputObject(request.Agent, &input.Agent, "model", "instructions", "multi_agent", "reasoning", "service_tier", "text", "tools", "compaction", "experimental", "x_agents_core") != nil {
 			return input, sessions.ErrInvalidInput
 		}
 		if err := json.Unmarshal(request.Agent, &input.agentFields); err != nil {
 			return input, sessions.ErrInvalidInput
 		}
 	}
-	if len(request.AgentID) > 0 {
-		var id string
-		if bytes.Equal(bytes.TrimSpace(request.AgentID), []byte("null")) || json.Unmarshal(request.AgentID, &id) != nil {
-			return input, sessions.ErrInvalidInput
-		}
-		input.AgentID = &id
-	}
-	if len(request.Stream) > 0 {
-		if bytes.Equal(bytes.TrimSpace(request.Stream), []byte("null")) || json.Unmarshal(request.Stream, &input.Stream) != nil {
-			return input, sessions.ErrInvalidInput
-		}
-	}
-	input.Metadata, err = stringMetadata(request.Metadata)
-	return input, err
+	input.Metadata = metadataOrEmpty(request.Metadata)
+	return input, nil
 }

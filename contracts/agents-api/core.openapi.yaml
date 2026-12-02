@@ -491,6 +491,29 @@ definitions:
       - object
       - updated_at
     type: object
+  api.InitializationStepTiming:
+    properties:
+      duration_ms:
+        type: integer
+      index:
+        type: integer
+        x-nullable: true
+      step:
+        enum:
+          - file
+          - skill
+          - plugin
+          - configure
+          - npm
+          - python
+          - setup
+          - finalize
+        type: string
+    required:
+      - duration_ms
+      - index
+      - step
+    type: object
   api.Installation:
     properties:
       address_bindings:
@@ -732,6 +755,12 @@ definitions:
         type: object
       expected_generation:
         type: integer
+      network:
+        allOf:
+          - $ref: '#/definitions/sandbox.Network'
+        description: |-
+          The network cap. Omitted, it is the public internet only on setup and the
+          current cap on a change.
       provider:
         type: string
       resources:
@@ -756,6 +785,12 @@ definitions:
         type: object
       expected_generation:
         type: integer
+      network:
+        allOf:
+          - $ref: '#/definitions/sandbox.Network'
+        description: |-
+          The network cap. Omitted, it is the public internet only on setup and the
+          current cap on a change.
       provider:
         type: string
       resources:
@@ -872,6 +907,11 @@ definitions:
         allOf:
           - $ref: '#/definitions/api.SessionDiagnosticFailure'
         x-nullable: true
+      initialization_steps:
+        description: InitializationSteps lists the operations the Environment's initialization ran, in order.
+        items:
+          $ref: '#/definitions/api.InitializationStepTiming'
+        type: array
       object:
         enum:
           - core.session_diagnostics
@@ -887,6 +927,7 @@ definitions:
         type: string
     required:
       - failure
+      - initialization_steps
       - object
       - session_id
       - status
@@ -1430,7 +1471,9 @@ definitions:
       node_id:
         type: string
       session_id:
+        description: The live Session attached to the Environment, or null when none is.
         type: string
+        x-nullable: true
       state:
         type: string
       tenant_id:
@@ -1739,12 +1782,9 @@ definitions:
       - RolloutPreparing
   deployment.Suspension:
     properties:
-      idle_seconds:
-        type: integer
       retention_seconds:
         type: integer
     required:
-      - idle_seconds
       - retention_seconds
     type: object
   deployment.View:
@@ -1761,6 +1801,9 @@ definitions:
       credential_configured:
         type: boolean
       generation:
+        type: integer
+      idle_seconds:
+        description: Idle timeout for every Provider. With checkpoint support an idle sandbox suspends; without it an idle unattached standalone Environment expires.
         type: integer
       installation_id:
         type: string
@@ -1787,12 +1830,13 @@ definitions:
       suspension:
         allOf:
           - $ref: '#/definitions/deployment.Suspension'
-        description: Idle suspension policy; null unless the selected Provider declares checkpoint support.
+        description: Snapshot retention; null unless the selected Provider declares checkpoint support.
         x-nullable: true
     required:
       - core_url
       - credential_configured
       - generation
+      - idle_seconds
       - installation_id
       - mode
       - owner_epoch
@@ -1985,6 +2029,8 @@ definitions:
       - DeploymentDirect
   sandbox.DeploymentSpec:
     properties:
+      network:
+        $ref: '#/definitions/sandbox.Network'
       resources:
         $ref: '#/definitions/sandbox.Resources'
       workspace:
@@ -1993,7 +2039,20 @@ definitions:
         description: Workspace is a derived immutable capability receipt, never filesystem configuration.
         readOnly: true
     required:
+      - network
       - resources
+    type: object
+  sandbox.Network:
+    properties:
+      domains:
+        items:
+          type: string
+        type: array
+      public:
+        type: boolean
+    required:
+      - domains
+      - public
     type: object
   sandbox.NodeDiagnosticCode:
     enum:
@@ -2097,6 +2156,10 @@ definitions:
       - ManagedArchiveReleased
   v1.Agent:
     properties:
+      compaction:
+        type: object
+      experimental:
+        type: object
       id:
         type: string
       instructions:
@@ -2118,6 +2181,7 @@ definitions:
           - flex
           - priority
           - fast
+          - ultrafast
         type: string
       text:
         $ref: '#/definitions/v1.TextConfig'
@@ -2172,6 +2236,10 @@ definitions:
         type: integer
       id:
         type: string
+      metadata:
+        additionalProperties:
+          type: string
+        type: object
       name:
         type: string
       object:
@@ -2186,6 +2254,7 @@ definitions:
       - auth
       - created_at
       - id
+      - metadata
       - name
       - object
       - updated_at
@@ -2198,17 +2267,21 @@ definitions:
         x-nullable: true
       mcp_server_url:
         type: string
+      networking:
+        type: object
       refresh:
         allOf:
           - $ref: '#/definitions/v1.OAuthCredentialRefresh'
         x-nullable: true
+      secret_name:
+        type: string
       type:
         enum:
           - mcp_oauth
           - static_bearer
+          - environment_variable
         type: string
     required:
-      - mcp_server_url
       - type
     type: object
   v1.CredentialDeleted:
@@ -2309,6 +2382,8 @@ definitions:
         type: array
       created_at:
         type: integer
+      desktop:
+        type: object
       files:
         items:
           type: object
@@ -2339,6 +2414,7 @@ definitions:
     required:
       - capability_directories
       - created_at
+      - desktop
       - files
       - id
       - name
@@ -2515,6 +2591,12 @@ definitions:
         items:
           type: string
         type: array
+      request:
+        type: object
+      request_id:
+        type: string
+      response:
+        type: object
       role:
         enum:
           - user
@@ -2536,6 +2618,9 @@ definitions:
         items:
           $ref: '#/definitions/v1.SummaryText'
         type: array
+      title:
+        type: string
+        x-nullable: true
       turn_id:
         type: string
       type:
@@ -2546,6 +2631,9 @@ definitions:
           - function_call_output
           - agent_message
           - mcp_call
+          - computer_use_call
+          - computer_use_approval_request
+          - computer_use_approval_request_result
           - web_search_call
           - command_execution
           - create_subagent_call
@@ -2751,10 +2839,15 @@ definitions:
         type: string
       name:
         type: string
+      request:
+        type: object
+      request_id:
+        type: string
       turn_id:
         type: string
       type:
         enum:
+          - computer_use_approval_request
           - function_call
           - environment_connection
         type: string
@@ -3187,8 +3280,12 @@ definitions:
     type: object
   v1.SavedAgent:
     properties:
+      compaction:
+        type: object
       created_at:
         type: integer
+      experimental:
+        type: object
       id:
         type: string
       instructions:
@@ -3218,6 +3315,7 @@ definitions:
           - flex
           - priority
           - fast
+          - ultrafast
         type: string
       text:
         $ref: '#/definitions/v1.TextConfig'
@@ -3309,6 +3407,11 @@ definitions:
         items:
           $ref: '#/definitions/v1.RequiredAction'
         type: array
+      review:
+        enum:
+          - none
+          - auto_review
+        type: string
       status:
         enum:
           - idle
@@ -3436,6 +3539,11 @@ definitions:
         items:
           type: string
         type: array
+      container_size:
+        type: object
+        x-nullable: true
+      desktop:
+        type: object
       files:
         items:
           type: object
@@ -3662,6 +3770,7 @@ definitions:
     properties:
       bytes:
         type: integer
+        x-nullable: true
       created_at:
         type: integer
       expires_at:
@@ -3855,9 +3964,16 @@ definitions:
           - context_length_exceeded
           - session_budget_exceeded
           - usage_limit_exceeded
+          - project_spend_limit_exceeded
+          - organization_spend_limit_exceeded
+          - organization_usage_limit_exceeded
+          - billing_not_active
+          - credit_balance_exhausted
           - rate_limit_exceeded
+          - flex_unavailable
           - server_overloaded
           - cyber_policy
+          - misalignment_policy_violation
           - connection_failed
           - server_error
           - authentication_error
@@ -4136,6 +4252,8 @@ definitions:
       - vault
       - credential
       - artifact
+      - automation
+      - automation_invocation
     type: string
     x-enum-varnames:
       - ResourceAgent
@@ -4148,6 +4266,8 @@ definitions:
       - ResourceVault
       - ResourceCredential
       - ResourceArtifact
+      - ResourceAutomation
+      - ResourceAutomationInvocation
 info:
   contact: {}
   description: Deployment and operations routes under /core/v1 for Core Web's server and operator scripts. Every operation requires the Core key; Project API keys and machine credentials are not accepted.
@@ -6383,7 +6503,7 @@ paths:
           required: true
           type: string
       produces:
-        - application/octet-stream
+        - application/zip
       responses:
         "200":
           description: OK
@@ -6519,7 +6639,7 @@ paths:
           required: true
           type: string
       produces:
-        - application/octet-stream
+        - application/zip
       responses:
         "200":
           description: OK
@@ -7032,7 +7152,7 @@ paths:
     patch:
       consumes:
         - application/json
-      description: Changes the Core idle timeout for every running allocation without a restart or generation rollout. Requires checkpoint support and no active reset. Already-started suspensions and snapshot expiry are unchanged. Capacity pressure can still suspend quiet idle compute earlier.
+      description: Changes the Core idle timeout for every running allocation without a restart or generation rollout. Requires a selected Provider and no active reset. With checkpoint support an idle sandbox suspends; without it an idle unattached standalone Environment expires. Already-started suspensions and snapshot expiry are unchanged. Capacity pressure can still suspend quiet idle compute earlier.
       parameters:
         - description: Idle timeout in seconds
           in: body
@@ -7069,13 +7189,13 @@ paths:
             $ref: '#/definitions/api.CoreErrorResponse'
       security:
         - DeploymentAdminAuth: []
-      summary: Update automatic suspension policy
+      summary: Update idle timeout
       tags:
         - Sandbox Manager
     post:
       consumes:
         - application/json
-      description: Selects a provider and its enforced resource limits. Core derives the deployment's core_url from the installation public URL and rejects a core_url member with 400. A Provider that requires a public origin returns 409 sandbox_configuration_error while the public URL is loopback. Credentials are write-only. A Provider without default resources may omit resources to adopt the validated configuration's CPU and memory, returned in specification.resources. Requires explicit expected_generation, including zero at first setup. Stale retries reject before provider validation. An identical selection at the current generation is a no-op; a differing selection rejects. This does not create compute or execute work.
+      description: Selects a provider, its enforced resource limits and the network cap. An omitted network is the public internet only. Core derives the deployment's core_url from the installation public URL and rejects a core_url member with 400. A Provider that requires a public origin returns 409 sandbox_configuration_error while the public URL is loopback. Credentials are write-only. A Provider without default resources may omit resources to adopt the validated configuration's CPU and memory, returned in specification.resources. Requires explicit expected_generation, including zero at first setup. Stale retries reject before provider validation. An identical selection at the current generation is a no-op; a differing selection rejects. This does not create compute or execute work.
       parameters:
         - description: Deployment selection
           in: body
@@ -7118,7 +7238,7 @@ paths:
     put:
       consumes:
         - application/json
-      description: 'Requires the observed generation, the same backend type and no active reset. Credential-holding Providers apply same-account changes online: allocations retain immutable generation and current credentials; an omitted credential preserves it, explicit submission including the same credential verifies and advances generation. Other accounts require explicit reset. Node providers retain the zero-resource guard and retire old nodes/tokens on change. Core rejects core_url input. Never automatically replay an uncertain write; rollout.state is the authoritative preparation polling signal.'
+      description: 'Requires the observed generation, the same backend type and no active reset. An omitted network keeps the current cap; a changed cap applies to new sandboxes only. Credential-holding Providers apply same-account changes online: allocations retain immutable generation and current credentials; an omitted credential preserves it, explicit submission including the same credential verifies and advances generation. Other accounts require explicit reset. Node providers retain the zero-resource guard and retire old nodes/tokens on change. Core rejects core_url input. Never automatically replay an uncertain write; rollout.state is the authoritative preparation polling signal.'
       parameters:
         - description: Replacement deployment selection
           in: body

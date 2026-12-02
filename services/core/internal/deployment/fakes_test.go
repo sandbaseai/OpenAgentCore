@@ -492,12 +492,19 @@ func (f *fakeExecutionStorage) WithAllocationCleanup(ctx context.Context, key Al
 	return f.withAllocationCleanup(ctx, key, apply)
 }
 
+func (f *fakeExecutionStorage) WithResetEnvironment(context.Context, AllocationKey, func(ResetEnvironmentTx) error) error {
+	unexpected(f.t, "WithResetEnvironment")
+	return nil
+}
+
 func (f *fakeExecutionStorage) WithSessionArchive(ctx context.Context, tenantID, sessionID string, apply func(context.Context, sessions.LockedSession, SessionArchiveTx) error) error {
 	if f.withSessionArchive == nil {
 		unexpected(f.t, "WithSessionArchive")
 	}
 	return f.withSessionArchive(ctx, tenantID, sessionID, apply)
 }
+
+func (f *fakeExecutionStorage) ReleaseInactivePlacements(context.Context) error { return nil }
 
 func (f *fakeExecutionStorage) ClearWake(ctx context.Context, allocationID string, observed time.Time) error {
 	if f.clearWake == nil {
@@ -598,7 +605,7 @@ func (f *fakeSessionReader) MeasuredSessionUsage(ctx context.Context, tenantID, 
 	return f.measuredSessionUsage(ctx, tenantID, sessionID)
 }
 
-func (f *fakeSessionReader) ListSessions(context.Context, string, string, int, bool, *string) (sessions.Page, error) {
+func (f *fakeSessionReader) ListSessions(context.Context, string, string, int, bool, *string, map[string]string) (sessions.Page, error) {
 	unexpected(f.t, "ListSessions")
 	return sessions.Page{}, nil
 }
@@ -647,6 +654,9 @@ func (f *fakeReader) CountRetainedAllocations(ctx context.Context, installationI
 	return f.countRetainedAllocations(ctx, installationID)
 }
 
+func (f *fakeReader) PlacementDemandLapsed(context.Context, AllocationKey) (bool, error) {
+	panic("unexpected PlacementDemandLapsed")
+}
 func (f *fakeReader) PlacementDemand(context.Context, PlacementDemandCursor) ([]PlacementDemand, PlacementDemandCursor, error) {
 	panic("unexpected PlacementDemand")
 }

@@ -48,7 +48,7 @@ func TestTerminalRealCommitUnknownRollbackAndStatus(t *testing.T) {
 			if _, err := pool.Exec(t.Context(), `INSERT INTO sessions(id,tenant_id,engine,idempotency_key,request_hash) VALUES($1,$2,'codex','key','hash')`, session, tenant); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(t.Context(), `INSERT INTO turns(id,session_id,status) VALUES($1,$2,'in_progress')`, turn, session); err != nil {
+			if _, err := pool.Exec(t.Context(), `INSERT INTO turns(id,session_id,status,settings) VALUES($1,$2,'in_progress','{}')`, turn, session); err != nil {
 				t.Fatal(err)
 			}
 			lease, err := pgunit.AcquireLease(t.Context(), pool)

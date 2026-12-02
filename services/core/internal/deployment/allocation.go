@@ -20,7 +20,8 @@ type Allocation struct {
 	ComputeWakeRequested bool
 	ComputeRetainedUntil *time.Time
 	ID, EnvironmentID    string
-	SessionID, TenantID  string
+	AttachedSessionID    string
+	TenantID             string
 	DeviceID             string
 	// ProviderKey is the installation the allocation was provisioned for.
 	ProviderKey string
@@ -28,8 +29,11 @@ type Allocation struct {
 	// CreateSettled records evidence that the original Create can no longer
 	// change resources.
 	CreateSettled bool
-	// SessionDeleted reports that the owning Session was publicly deleted.
-	SessionDeleted bool
+	// Ended reports that nothing can run on the Environment again: no live
+	// Session holds it and it is Session-owned or failed or expired.
+	// AttachedSessionID is the live Session using the Environment, empty when
+	// none is attached.
+	Ended bool
 	// Replayed reports that ReserveAllocation returned an existing allocation,
 	// which never authorizes another Create.
 	Replayed bool
@@ -70,8 +74,8 @@ type NewAllocation struct {
 	Generation uint64
 }
 
-// SessionDevice is the Runtime device a Session is bound to.
-type SessionDevice struct{ ID, EnvironmentID string }
+// EnvironmentDevice is the Runtime device of an Environment.
+type EnvironmentDevice struct{ ID, EnvironmentID string }
 
 // Activity separates real work from the connection keepalive. ObservedAt is
 // the database clock when it was read.
@@ -155,10 +159,11 @@ type NodeAllocation struct {
 	ID                   string `json:"id" binding:"required"`
 	NodeID               string `json:"node_id" binding:"required"`
 	TenantID             string `json:"tenant_id" binding:"required"`
-	SessionID            string `json:"session_id" binding:"required"`
-	EnvironmentID        string `json:"environment_id" binding:"required"`
-	State                string `json:"state" binding:"required"`
-	ComputePhase         string `json:"compute_phase" binding:"required"`
+	// The live Session attached to the Environment, or null when none is.
+	SessionID     *string `json:"session_id" extensions:"x-nullable" binding:"required"`
+	EnvironmentID string  `json:"environment_id" binding:"required"`
+	State         string  `json:"state" binding:"required"`
+	ComputePhase  string  `json:"compute_phase" binding:"required"`
 	// The time the allocation entered its current compute_phase, or null when unknown; an allocation that existed before Core recorded it reports null until its next phase change. For a suspended allocation, this time plus the deployment's snapshot retention tells roughly when Core reclaims it.
 	ComputePhaseChangedAt *time.Time `json:"compute_phase_changed_at" extensions:"x-nullable" binding:"required"`
 	Initialization        string     `json:"initialization" binding:"required"`

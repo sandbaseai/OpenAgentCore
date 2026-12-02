@@ -62,9 +62,15 @@ type ExecutionStorage interface {
 	// It commits only when both succeed. A malformed tenant is
 	// ErrInvalidInput; a malformed or missing Session is sessions.ErrNotFound.
 	WithSessionArchive(ctx context.Context, tenantID, sessionID string, apply func(context.Context, sessions.LockedSession, SessionArchiveTx) error) error
+	// WithResetEnvironment runs apply in one leased transaction that locks
+	// the Environment and its attached Session, if any.
+	WithResetEnvironment(ctx context.Context, key AllocationKey, apply func(ResetEnvironmentTx) error) error
 	// ClearWake clears the allocation's wake request unless activity newer
 	// than observed arrived. It runs on the lease.
 	ClearWake(ctx context.Context, allocationID string, observed time.Time) error
+	// ReleaseInactivePlacements releases the placements of Environments that
+	// can no longer run work and hold no compute. It runs on the lease.
+	ReleaseInactivePlacements(ctx context.Context) error
 }
 
 // AllocationCleanupStorage runs allocation cleanup, which settles the
@@ -98,6 +104,8 @@ type ReservationTx interface {
 	LoadGenerationSpecification(generation uint64) (GenerationSpecification, error)
 	// LoadNodes reads eligible placement facts under the deployment lock.
 	LoadNodes() ([]placement.Node, error)
+	// LoadPlacementDemandLapsed reports whether the Environment could take a placement but no longer waits for one: the runtime_placement_demand view the scan uses, counting one that already reserved a placement. An Environment the view does not list is not lapsed, so the caller's other checks report their own errors.
+	LoadPlacementDemandLapsed() (bool, error)
 	// ReservePlacement inserts a first reservation or replaces a released reservation without changing historical receipts.
 	ReservePlacement(placement.Placement) error
 	// ReleaseFailedPlacement yields only the exact reservation without active compute.
@@ -113,18 +121,22 @@ type AllocationTx interface {
 	// CanRetainEnvironment checks the ready retained filesystem, completed
 	// initialization and selected Harness's qualified history under the Session lock.
 	CanRetainEnvironment(current Allocation) (bool, error)
+	// CanReleaseCheckpoint checks under the Environment lock that capacity
+	// pressure may end the allocation's retention: CanRetainEnvironment holds,
+	// or no Session is attached and the standalone Environment ends with it.
+	CanReleaseCheckpoint(current Allocation) (bool, error)
 
 	// LoadAllocation returns the Environment's allocation.
 	LoadAllocation() (Allocation, error)
-	// LoadSessionDevice returns the device the Session is bound to and
-	// whether it is bound to one.
-	LoadSessionDevice() (SessionDevice, bool, error)
+	// LoadEnvironmentDevice returns the Environment's device and whether it
+	// has one.
+	LoadEnvironmentDevice() (EnvironmentDevice, bool, error)
 	// LoadActivity returns the allocation's activity.
 	LoadActivity(current Allocation) (Activity, error)
 	// LoadSuspensionDemand locks the deployment and reads demand and capacity.
 	LoadSuspensionDemand(current Allocation) (SuspensionDemand, error)
 	// OldestIdleCheckpoint reports whether current has the earliest retention
-	// deadline among its node's idle suspended allocations that can be retained.
+	// deadline among its node's idle suspended allocations that can be released.
 	OldestIdleCheckpoint(current Allocation) (bool, error)
 	// ExpireCheckpoint ends the retention of a suspended or restoring allocation now.
 	ExpireCheckpoint(current Allocation) (Allocation, error)
@@ -166,16 +178,12 @@ type AllocationCleanupTx interface {
 // SessionArchiveTx is one Session-locked archive of the Session's hosted
 // Environment, with the Session's cancellation bound to the same transaction.
 type SessionArchiveTx interface {
-	sessions.CancellationTx
-	sessions.InputActivityTx
+	sessions.EnvironmentExpiryTx
 	// LoadDeployment locks the deployment and returns it. The Session lock
 	// precedes it, as in Turn, allocation and input admission.
 	LoadDeployment() (Record, error)
 	// LoadEnvironment reads the Session's Environment.
 	LoadEnvironment(ctx context.Context) (sessions.Environment, error)
-	// ExpireEnvironment sets the status of the Session's Environment to
-	// expired.
-	ExpireEnvironment(ctx context.Context, environment string) error
 	// LoadResetBusy reports whether the Session has an in-progress or waiting
 	// Turn or subagent Turn, or a pending Environment file write, which an
 	// automatic reset does not archive.
@@ -193,9 +201,6 @@ type SessionArchiveTx interface {
 	// Session's active Turn whose cancellation was requested, which the
 	// archived cancellation receipt reports.
 	RequestArchiveCleanup(current Allocation) error
-	// ReleasePlacement releases the node placement of the Session's
-	// Environments that have no allocation.
-	ReleasePlacement() error
 	// RecordArchiveAudit records the administrator audit of the archive with
 	// the source on ctx.
 	RecordArchiveAudit(ctx context.Context) error
@@ -229,10 +234,12 @@ type Reader interface {
 	NodeHistory(ctx context.Context, nodeID string, window coremetrics.Range) (NodeRecord, []HostHistoryPoint, error)
 	// ReadNodes runs apply in one read-only snapshot.
 	ReadNodes(ctx context.Context, apply func(NodeReads) error) error
-	// ResetSessions returns up to 32 hosted Sessions after the given Session
-	// ID, in ID order, that still hold or await deployment resources. Without
-	// force it skips Sessions with a running Turn or a pending file write. An
-	// empty after starts at the beginning; a malformed one is ErrInvalidInput.
+	// ResetSessions returns up to 32 hosted Environments after the given
+	// Environment ID, in ID order, that still hold or await deployment
+	// resources: each with its live Session, or unattached and standalone.
+	// Without force it skips those with a running Turn or a pending file
+	// write. An empty after starts at the beginning; a malformed one is
+	// ErrInvalidInput.
 	ResetSessions(ctx context.Context, after string, force bool) ([]ResetSession, error)
 	// AddressBindings counts what is bound to an installation address, read
 	// in one snapshot. publicURL is the address nodes are compared against.
@@ -268,6 +275,8 @@ type Reader interface {
 	RetainedNativeHistory(ctx context.Context, key AllocationKey) (bool, error)
 	// PlacementDemand lists up to 32 unreserved first or retained requests in demand-time and ID order.
 	PlacementDemand(ctx context.Context, after PlacementDemandCursor) ([]PlacementDemand, PlacementDemandCursor, error)
+	// PlacementDemandLapsed is LoadPlacementDemandLapsed without the deployment lock.
+	PlacementDemandLapsed(ctx context.Context, key AllocationKey) (bool, error)
 	// LifecyclePlacement returns what routing the Environment to its
 	// lifecycle reads, including for a deleted Session. A missing Environment
 	// is sessions.ErrNotFound.

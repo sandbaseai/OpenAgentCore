@@ -20,7 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const ProtocolVersion = 9
+const ProtocolVersion = 11
 const MaxControlFrameBytes = 32 * 1024
 const MaxFrameBytes = 72 * 1024 * 1024
 const maxPending = 32
@@ -236,7 +236,7 @@ func (q request) validate() error {
 			return nil
 		}
 	case "create":
-		if count == 1 && q.Bootstrap != nil && runtimebootstrap.ValidHarness(q.Bootstrap.Harness) && q.Bootstrap.Reference == q.Reference && sandbox.ValidateWorkspaceBinding(q.Reference, q.Bootstrap.Workspace) == nil {
+		if count == 1 && q.Bootstrap != nil && (q.Bootstrap.Harness == "" || runtimebootstrap.ValidHarness(q.Bootstrap.Harness)) && q.Bootstrap.Reference == q.Reference && sandbox.ValidateWorkspaceBinding(q.Reference, q.Bootstrap.Workspace) == nil {
 			return nil
 		}
 	case "info", "renew", "kill", "initial":

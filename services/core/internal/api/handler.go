@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"reflect"
 
@@ -26,15 +25,19 @@ type SessionCreation interface {
 	FindSessionCreation(context.Context, string, string, json.RawMessage, identity.Subject) (sessions.Creation, error)
 }
 
-// SessionAdmission creates Sessions that admit work through the execution
-// Worker, which validates execution support first.
+// SessionAdmission creates Sessions that admit work, and standalone
+// Environments, through the execution Worker, which validates execution
+// support first.
 type SessionAdmission interface {
 	CreateSession(context.Context, string, sessions.CreateSession) (sessions.Creation, error)
+	CreateEnvironment(context.Context, string, sessions.CreateEnvironment) (string, error)
+	// ReplayEnvironment returns the Environment a retry's key already created.
+	ReplayEnvironment(ctx context.Context, tenant string, creator identity.Subject, key string, request json.RawMessage) (string, bool, error)
 }
 
 // Sessions updates and deletes Sessions, and records their public write audit.
 type Sessions interface {
-	UpdateSessionMetadata(context.Context, sessions.UpdateSessionMetadataCommand) (sessions.Session, error)
+	UpdateSession(context.Context, sessions.UpdateSessionCommand) (sessions.Session, error)
 	DeleteSession(context.Context, sessions.DeleteSessionCommand) error
 	AuditSessionOperation(context.Context, sessions.AuditSessionOperationCommand) error
 }
@@ -43,7 +46,7 @@ type Sessions interface {
 type SessionsReader interface {
 	GetInputReceipts(context.Context, string, string, string) (v1.SessionInputReceipts, error)
 	GetSession(context.Context, string, string) (sessions.Session, error)
-	ListSessions(context.Context, string, string, int, bool, *string) (sessions.Page, error)
+	ListSessions(context.Context, string, string, int, bool, *string, map[string]string) (sessions.Page, error)
 }
 
 // routes builds the router. HEAD runs the GET route without a body after the
@@ -80,6 +83,7 @@ func (h *Handler) routes() *chi.Mux {
 		r.Post("/vaults", h.createVault)
 		r.Get("/vaults", h.listVaults)
 		r.Get("/vaults/{vault_id}", h.getVault)
+		r.Post("/vaults/{vault_id}", h.updateVault)
 		r.Delete("/vaults/{vault_id}", h.deleteVault)
 		r.Post("/vaults/{vault_id}/credentials", h.createCredential)
 		r.Get("/vaults/{vault_id}/credentials", h.listCredentials)
@@ -96,6 +100,8 @@ func (h *Handler) routes() *chi.Mux {
 		r.Get("/agents/environments/templates/{environment_template_id}", h.getEnvironmentTemplate)
 		r.Post("/agents/environments/templates/{environment_template_id}", h.updateEnvironmentTemplate)
 		r.Delete("/agents/environments/templates/{environment_template_id}", h.deleteEnvironmentTemplate)
+		r.Post("/agents/environments", h.createEnvironment)
+		r.Get("/agents/environments", h.listEnvironments)
 		r.Get("/agents/environments/{environment_id}", h.getEnvironment)
 		r.Get("/agents/environments/{environment_id}/files", h.listEnvironmentFiles)
 		r.Head("/agents/environments/{environment_id}/files", methodNotAllowed)
@@ -114,18 +120,64 @@ func (h *Handler) routes() *chi.Mux {
 		r.Get("/agents/sessions/{session_id}/items", h.listItems)
 		r.Get("/agents/sessions/{session_id}/turns", h.listTurns)
 		r.Get("/agents/sessions/{session_id}/turns/{turn_id}", h.getTurn)
+		r.Get("/agents/sessions/{session_id}/turns/{turn_id}/items", h.listItems)
 		h.registerSubagentRoutes(r)
 		r.Get("/agents/sessions/{session_id}/artifacts", h.listSessionArtifacts)
 		r.Get("/agents/sessions/{session_id}/artifacts/{artifact_id}", h.getSessionArtifact)
 		r.Get("/agents/sessions/{session_id}/artifacts/{artifact_id}/content", h.sessionArtifactContent)
 		r.Head("/agents/sessions/{session_id}/artifacts/{artifact_id}/content", methodNotAllowed)
 		r.Delete("/agents/sessions/{session_id}/artifacts/{artifact_id}", h.deleteSessionArtifact)
-		r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-			writeError(w, http.StatusNotFound, "unsupported_operation", "This API operation is not supported.")
-		})
+		h.registerAutomationRoutes(r)
+		// Official operations Core does not run answer like an unknown route.
+		for _, route := range []struct{ method, path string }{
+			{http.MethodGet, "/agents/sessions/{session_id}/traces"},
+		} {
+			r.MethodFunc(route.method, route.path, unsupportedOperation)
+		}
+		r.NotFound(unsupportedOperation)
 		r.MethodNotAllowed(methodNotAllowed)
 	})
 	return router
+}
+
+func unsupportedOperation(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusNotFound, "unsupported_operation", "This API operation is not supported.")
+}
+
+// parseSessionRequest validates a Session create body and decodes it with its
+// initial inputs. Every failure that is not a field error is a fieldError
+// without a param, so callers report one shape.
+func parseSessionRequest(raw []byte) (sessionRequest, []sessions.Input, error) {
+	if err := validateBody(raw, createAgentSessionParams); err != nil {
+		return sessionRequest{}, nil, err
+	}
+	var request decodedSessionRequest
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	// An unknown member, including a case variant such as Metadata, is rejected
+	// before decoding; see inexactMember.
+	if inexactMember(raw, reflect.TypeOf(request)) || decoder.Decode(&request) != nil {
+		return sessionRequest{}, nil, &fieldError{code: "invalid_request", message: "Request must be a JSON object containing supported fields."}
+	}
+	input, err := request.validated()
+	if err != nil {
+		var field *fieldError
+		if !errors.As(err, &field) {
+			err = &fieldError{code: "invalid_request", message: "Request fields have invalid types or null values."}
+		}
+		return input, nil, err
+	}
+	initialInputs, err := initialSessionInputs(input.Input)
+	if err != nil {
+		return input, nil, err
+	}
+	if input.Environment.Type == "none" && len(initialInputs) == 0 {
+		return input, nil, &fieldError{code: "invalid_request_error", message: "conversation-only sessions currently require initial input"}
+	}
+	if input.Stream && input.Environment.Type != "self_hosted" && len(initialInputs) == 0 {
+		return input, nil, &fieldError{code: "invalid_request_error", message: "streaming session creation requires initial input"}
+	}
+	return input, initialInputs, nil
 }
 
 // createSession atomically reserves or admits initial text with the Session.
@@ -134,41 +186,16 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if writeFieldError(w, metadataTypeError(raw)) {
-		return
-	}
-	var request decodedSessionRequest
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	// An unknown member, including a case variant such as Metadata, is rejected
-	// before decoding; see inexactMember.
-	if inexactMember(raw, reflect.TypeOf(request)) || decoder.Decode(&request) != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "Request must be a JSON object containing supported fields.")
-		return
-	}
-	input, err := request.validated()
+	input, initialInputs, err := parseSessionRequest(raw)
 	if err != nil {
 		if !writeFieldError(w, err) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "Request fields have invalid types or null values.")
+			writeSessionsError(w, r, err)
 		}
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" {
 		key = uuid.NewString()
-	}
-	initialInputs, err := initialSessionInputs(input.Input)
-	if err != nil {
-		writeSessionsError(w, r, err)
-		return
-	}
-	if input.Environment.Type == "none" && len(initialInputs) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "conversation-only sessions currently require initial input")
-		return
-	}
-	if input.Stream && input.Environment.Type != "self_hosted" && len(initialInputs) == 0 {
-		writeError(w, http.StatusBadRequest, "invalid_request_error", "streaming session creation requires initial input")
-		return
 	}
 	creationRequest, err := sessionCreationRequest(input, initialInputs)
 	if err != nil {
@@ -178,82 +205,21 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request) {
 	if h.recoverSessionCreation(w, r, key, creationRequest, input.Stream) {
 		return
 	}
-	if input.templateID != "" {
-		template, err := h.EnvironmentTemplatesReader.Resolve(r.Context(), tenantID(r), input.templateID)
-		if err != nil {
-			if !h.recoverSessionCreation(w, r, key, creationRequest, input.Stream) {
-				writeEnvironmentTemplatesError(w, r, err)
-			}
-			return
-		}
-		if err := applyTemplateEnvironment(&input, template); err != nil {
-			if !h.recoverSessionCreation(w, r, key, creationRequest, input.Stream) && !writeFieldError(w, err) {
-				writeSessionsError(w, r, err)
-			}
-			return
-		}
-	}
-	saved, inheritedProvider, err := h.sessionAgentDefaults(r.Context(), tenantID(r), input)
+	plan, report, err := h.planSession(r.Context(), tenantID(r), key, &input)
 	if err != nil {
 		if !h.recoverSessionCreation(w, r, key, creationRequest, input.Stream) {
-			writeAgentsError(w, r, err)
+			report(w, r, err)
 		}
 		return
 	}
-	err = h.prepareSessionModelConfiguration(r.Context(), &input, saved, inheritedProvider)
-	var configuration json.RawMessage
-	if err == nil {
-		configuration, err = resolve(input, tenantID(r), key, saved)
-	}
-	if err == nil {
-		configuration, err = freezeSessionHarnessConfig(configuration, input.resolvedHarnessConfig)
-	}
-	if err == nil {
-		configuration, err = h.bindSessionCredentials(r.Context(), tenantID(r), configuration)
-		if err != nil {
-			if !h.recoverSessionCreation(w, r, key, creationRequest, input.Stream) {
-				writeVaultsError(w, r, err)
-			}
-			return
-		}
-	}
-	selectedEngine := h.Engine
-	var provider *v1.ModelProviderInput
-	var providerSource v1.ExecutionSource
-	var deploymentRevision uuid.UUID
-	if err == nil {
-		selectedEngine, provider, providerSource, deploymentRevision, err = h.resolveSessionExecution(r.Context(), input, inheritedProvider, configuration)
-	}
-	if err == nil {
-		if invalid := h.Policy.ValidateSessionConfiguration(selectedEngine, configuration); invalid != nil {
-			err = fmt.Errorf("Harness %s does not support the requested Agent/environment configuration: %w", selectedEngine, invalid)
-		}
-	}
-	if err == nil {
-		err = validateSessionModelConfiguration(selectedEngine, provider, configuration)
-	}
-	if err != nil {
-		if h.recoverSessionCreation(w, r, key, creationRequest, input.Stream) {
-			return
-		}
-		var required *modelProviderRequiredError
-		switch {
-		case errors.As(err, &required):
-			writeError(w, http.StatusBadRequest, "model_provider_required", required.message, "x_agents_core.model_provider")
-		case writeStoredDataError(w, r, err):
-		case !writeFieldError(w, err):
-			writeError(w, http.StatusBadRequest, "unsupported_or_invalid_configuration", err.Error())
-		}
-		return
-	}
-	executionConfiguration := sessionExecutionProjection(input, saved, inheritedProvider, provider, selectedEngine, configuration)
+	executionConfiguration := sessionExecutionProjection(input, plan.saved, plan.inheritedProvider, plan.provider, plan.engine, plan.configuration)
 	createInput := sessions.CreateSession{
 		ExecutionConfiguration:     &executionConfiguration,
-		ModelProvider:              provider,
-		ModelProviderSource:        providerSource,
-		DeploymentProviderRevision: deploymentRevision,
+		ModelProvider:              plan.provider,
+		ModelProviderSource:        plan.source,
+		DeploymentProviderRevision: plan.revision,
 		Creator:                    sessionCreator(r), InitialFiles: input.initialFiles, Initialization: input.initialization,
-		Engine: selectedEngine, IdempotencyKey: key, Metadata: input.Metadata, Configuration: configuration, InitialInputs: initialInputs, CreationRequest: creationRequest,
+		Engine: plan.engine, EnvironmentID: plan.environmentID, IdempotencyKey: key, Metadata: input.Metadata, Configuration: plan.configuration, InitialInputs: initialInputs, CreationRequest: creationRequest,
 	}
 	create := h.SessionCreation.CreateSession
 	if len(initialInputs) > 0 || input.Environment.Type == "openai_hosted" {
@@ -302,11 +268,15 @@ func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	filter, ok := readMetadataFilter(w, r)
+	if !ok {
+		return
+	}
 	var agentID *string
 	if values, present := r.URL.Query()["agent_id"]; present {
 		agentID = &values[0]
 	}
-	page, err := h.SessionsReader.ListSessions(r.Context(), tenantID(r), options.after, options.limit, options.ascending, agentID)
+	page, err := h.SessionsReader.ListSessions(r.Context(), tenantID(r), options.after, options.limit, options.ascending, agentID, filter)
 	if err != nil {
 		writeSessionsError(w, r, err)
 		return

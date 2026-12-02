@@ -36,6 +36,37 @@ type AgentModelExecution struct {
 	EncryptedConfig []byte      `json:"encrypted_config"`
 }
 
+type Automation struct {
+	ID             pgtype.UUID        `json:"id"`
+	TenantID       pgtype.UUID        `json:"tenant_id"`
+	Type           string             `json:"type"`
+	Name           string             `json:"name"`
+	Metadata       []byte             `json:"metadata"`
+	Status         string             `json:"status"`
+	RunAt          pgtype.Timestamptz `json:"run_at"`
+	Expression     pgtype.Text        `json:"expression"`
+	Timezone       pgtype.Text        `json:"timezone"`
+	NextRunAt      pgtype.Timestamptz `json:"next_run_at"`
+	Target         []byte             `json:"target"`
+	TargetContents []byte             `json:"target_contents"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type AutomationInvocation struct {
+	ID                 pgtype.UUID        `json:"id"`
+	AutomationID       pgtype.UUID        `json:"automation_id"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	ScheduledAt        pgtype.Timestamptz `json:"scheduled_at"`
+	AutomationSnapshot []byte             `json:"automation_snapshot"`
+	Status             string             `json:"status"`
+	SkipReason         pgtype.Text        `json:"skip_reason"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	ErrorCode          pgtype.Text        `json:"error_code"`
+	ErrorMessage       pgtype.Text        `json:"error_message"`
+	Delivery           []byte             `json:"delivery"`
+	AttemptedAt        pgtype.Timestamptz `json:"attempted_at"`
+}
+
 type DeploymentModelProvider struct {
 	Harness         string             `json:"harness"`
 	Protocol        string             `json:"protocol"`
@@ -69,14 +100,21 @@ type Device struct {
 }
 
 type Environment struct {
-	ID             pgtype.UUID        `json:"id"`
-	SessionID      pgtype.UUID        `json:"session_id"`
-	Status         string             `json:"status"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	FailureReason  pgtype.Text        `json:"failure_reason"`
-	FailedAt       pgtype.Timestamptz `json:"failed_at"`
-	FailureDetail  []byte             `json:"failure_detail"`
-	Initialization string             `json:"initialization"`
+	ID                  pgtype.UUID        `json:"id"`
+	Status              string             `json:"status"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	FailureReason       pgtype.Text        `json:"failure_reason"`
+	FailedAt            pgtype.Timestamptz `json:"failed_at"`
+	FailureDetail       []byte             `json:"failure_detail"`
+	Initialization      string             `json:"initialization"`
+	InitializationSteps []byte             `json:"initialization_steps"`
+	TenantID            pgtype.UUID        `json:"tenant_id"`
+	Configuration       []byte             `json:"configuration"`
+	SessionOwned        bool               `json:"session_owned"`
+	IdempotencyKey      pgtype.Text        `json:"idempotency_key"`
+	RequestHash         pgtype.Text        `json:"request_hash"`
+	CreatorKind         pgtype.Text        `json:"creator_kind"`
+	CreatorID           pgtype.Text        `json:"creator_id"`
 }
 
 type EnvironmentConnection struct {
@@ -119,11 +157,19 @@ type EnvironmentInputReservation struct {
 	SettledAt      pgtype.Timestamptz `json:"settled_at"`
 	IsInitial      bool               `json:"is_initial"`
 	FailureCode    pgtype.Text        `json:"failure_code"`
+	Settings       []byte             `json:"settings"`
+}
+
+type EnvironmentLiveness struct {
+	ID     pgtype.UUID `json:"id"`
+	Ended  pgtype.Bool `json:"ended"`
+	Active pgtype.Bool `json:"active"`
 }
 
 type EnvironmentSetup struct {
-	SessionID pgtype.UUID `json:"session_id"`
-	Contents  []byte      `json:"contents"`
+	EnvironmentID   pgtype.UUID `json:"environment_id"`
+	Contents        []byte      `json:"contents"`
+	LegacySessionID pgtype.UUID `json:"legacy_session_id"`
 }
 
 type EnvironmentTemplate struct {
@@ -175,12 +221,13 @@ type FunctionCall struct {
 }
 
 type InitialEnvironmentFile struct {
-	ID        pgtype.UUID `json:"id"`
-	SessionID pgtype.UUID `json:"session_id"`
-	Position  int32       `json:"position"`
-	Path      string      `json:"path"`
-	SizeBytes int64       `json:"size_bytes"`
-	Contents  []byte      `json:"contents"`
+	ID              pgtype.UUID `json:"id"`
+	EnvironmentID   pgtype.UUID `json:"environment_id"`
+	Position        int32       `json:"position"`
+	Path            string      `json:"path"`
+	SizeBytes       int64       `json:"size_bytes"`
+	Contents        []byte      `json:"contents"`
+	LegacySessionID pgtype.UUID `json:"legacy_session_id"`
 }
 
 type NodeHostHistorySample struct {
@@ -342,6 +389,16 @@ type RuntimePlacement struct {
 	DeploymentGeneration pgtype.Int8        `json:"deployment_generation"`
 }
 
+type RuntimePlacementDemand struct {
+	ID         pgtype.UUID        `json:"id"`
+	TenantID   pgtype.UUID        `json:"tenant_id"`
+	Engine     string             `json:"engine"`
+	Retained   bool               `json:"retained"`
+	DemandedAt pgtype.Timestamptz `json:"demanded_at"`
+	Reserved   pgtype.Bool        `json:"reserved"`
+	Waiting    interface{}        `json:"waiting"`
+}
+
 type RuntimeResetRetainedEnvironment struct {
 	EnvironmentID        pgtype.UUID `json:"environment_id"`
 	SessionID            pgtype.UUID `json:"session_id"`
@@ -363,6 +420,7 @@ type Session struct {
 	DeletedAt           pgtype.Timestamptz `json:"deleted_at"`
 	CreatorKind         pgtype.Text        `json:"creator_kind"`
 	CreatorID           pgtype.Text        `json:"creator_id"`
+	EnvironmentID       pgtype.UUID        `json:"environment_id"`
 }
 
 type SessionArtifact struct {
@@ -510,6 +568,7 @@ type Turn struct {
 	EventBytes             int64              `json:"event_bytes"`
 	TokenUsage             []byte             `json:"token_usage"`
 	ArtifactCaptureStarted bool               `json:"artifact_capture_started"`
+	Settings               []byte             `json:"settings"`
 }
 
 type TurnEvent struct {
@@ -552,6 +611,7 @@ type VaultCredential struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	Status          string             `json:"status"`
 	OauthMetadata   []byte             `json:"oauth_metadata"`
+	Metadata        []byte             `json:"metadata"`
 }
 
 type WorkspaceFsConfiguration struct {

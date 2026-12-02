@@ -76,7 +76,7 @@ type cleanupExecutor struct {
 	confirm   chan struct{}
 }
 
-func (e *cleanupExecutor) StartTurn(_ context.Context, _ string, _ proto.MessageInput, out chan<- proto.Envelope) (agent.Turn, error) {
+func (e *cleanupExecutor) StartTurn(_ context.Context, _ string, _ proto.TurnSettings, _ proto.MessageInput, out chan<- proto.Envelope) (agent.Turn, error) {
 	if e.started == nil {
 		return nil, errors.New("unexpected Turn")
 	}
@@ -150,7 +150,7 @@ func testDisconnectedPumpCleanup(t *testing.T, suspend, silent bool) {
 		owner.cancelled = make(chan struct{})
 	}
 	registry := agent.NewRegistry()
-	registry.RegisterKind(proto.SupportedAgentKind{Kind: "cleanup", Available: true, Capabilities: prototest.Capabilities(proto.AgentKindCapabilities{EnvironmentNone: proto.CapabilitySupported})}, harnessconfig.Configuration{})
+	registry.RegisterKind(proto.SupportedAgentKind{Kind: "cleanup", Available: true, Capabilities: prototest.Capabilities(proto.AgentKindCapabilities{EnvironmentNone: proto.CapabilitySupported})}, harnessconfig.Declaration{})
 	var factories atomic.Int32
 	registry.RegisterExecutor("cleanup", func(context.Context, proto.PromptRequestPayload) (agent.Executor, error) {
 		factories.Add(1)

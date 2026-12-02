@@ -18,7 +18,7 @@ function cache(provider: SandboxDeployment["provider"]) {
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false, gcTime: Infinity } } });
   const deployment: SandboxDeployment = { credential_configured: false, configuration: {}, metadata: {},
     installation_id: "install", owner_epoch: 1, generation: 2, provider, core_url: "https://core.example",
-    mode: provider === "" ? "" : provider === "e2b" ? "direct" : "nodes", reset: null, resources: { allocations: 0, running: 0, pending: 0 }, suspension: null,
+    mode: provider === "" ? "" : provider === "e2b" ? "direct" : "nodes", reset: null, resources: { allocations: 0, running: 0, pending: 0 }, idle_seconds: 300, suspension: null,
     rollout: { state: "settled", previous_generation_sandboxes: 0, nodes: null },
   };
   const config: SandboxConsoleConfig = { node_installer: false, node_installer_sha256: "", node_artifacts: [] };
@@ -47,14 +47,14 @@ describe("sandbox page ownership", () => {
     expect(cloud).toContain("Nodes</h1>");
     expect(cloud).toContain("There are no nodes to manage.");
     expect(cloud).not.toContain("Change resources");
-    const hosts = render(<SandboxManagerView />, cache("docker"));
+    const hosts = render(<SandboxManagerView />, cache("microsandbox"));
     expect(hosts).toContain("node-enrollment");
     expect(hosts).toContain("Add your first node");
     expect(hosts).not.toContain("Reset deployment");
   });
 
   it("opens editing deliberately and keeps the System landing page to one entry", () => {
-    const client = cache("docker");
+    const client = cache("microsandbox");
     const configuration = render(<SandboxDeploymentPage />, client);
     expect(configuration).toContain("Change resources");
     expect(configuration).toContain("Reset deployment");
@@ -67,7 +67,7 @@ describe("sandbox page ownership", () => {
   });
 
   it("shares pending and uncertain write ownership across both pages", () => {
-    const client = cache("docker");
+    const client = cache("microsandbox");
     const attempt = beginSandboxWrite(client)!;
     expect(render(<SandboxManagerView />, client)).toContain("Saving sandbox change");
     expect(render(<SandboxDeploymentPage />, client)).toContain("Saving sandbox change");

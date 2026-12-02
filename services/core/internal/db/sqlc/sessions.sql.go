@@ -21,7 +21,7 @@ WHERE sessions.deleted_at IS NULL
   AND CASE WHEN sessions.creation_request_hash IS NULL
     THEN sessions.request_hash = EXCLUDED.request_hash
     ELSE sessions.creation_request_hash = EXCLUDED.creation_request_hash END
-RETURNING id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id
+RETURNING id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id, environment_id
 `
 
 type CreateSessionParams struct {
@@ -65,12 +65,13 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.DeletedAt,
 		&i.CreatorKind,
 		&i.CreatorID,
+		&i.EnvironmentID,
 	)
 	return i, err
 }
 
 const findSessionCreation = `-- name: FindSessionCreation :one
-SELECT id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id FROM sessions
+SELECT id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id, environment_id FROM sessions
 WHERE tenant_id = $1 AND idempotency_key = $2
 `
 
@@ -96,12 +97,13 @@ func (q *Queries) FindSessionCreation(ctx context.Context, arg FindSessionCreati
 		&i.DeletedAt,
 		&i.CreatorKind,
 		&i.CreatorID,
+		&i.EnvironmentID,
 	)
 	return i, err
 }
 
 const getSession = `-- name: GetSession :one
-SELECT id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id FROM sessions WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+SELECT id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id, environment_id FROM sessions WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
 `
 
 type GetSessionParams struct {
@@ -126,8 +128,20 @@ func (q *Queries) GetSession(ctx context.Context, arg GetSessionParams) (Session
 		&i.DeletedAt,
 		&i.CreatorKind,
 		&i.CreatorID,
+		&i.EnvironmentID,
 	)
 	return i, err
+}
+
+const getSessionConfiguration = `-- name: GetSessionConfiguration :one
+SELECT configuration FROM sessions WHERE id = $1
+`
+
+func (q *Queries) GetSessionConfiguration(ctx context.Context, id pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getSessionConfiguration, id)
+	var configuration []byte
+	err := row.Scan(&configuration)
+	return configuration, err
 }
 
 const getSessionCursor = `-- name: GetSessionCursor :one
@@ -152,23 +166,25 @@ func (q *Queries) GetSessionCursor(ctx context.Context, arg GetSessionCursorPara
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id FROM sessions
+SELECT id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id, environment_id FROM sessions
 WHERE tenant_id = $1 AND deleted_at IS NULL
   AND ($2::text IS NULL OR configuration #>> '{agent,id}' = $2::text)
-  AND ($3::timestamptz IS NULL
-       OR (NOT $4::boolean AND (created_at, id) < ($3::timestamptz, $5::uuid))
-       OR ($4::boolean AND (created_at, id) > ($3::timestamptz, $5::uuid)))
+  AND ($3::jsonb IS NULL OR metadata @> $3::jsonb)
+  AND ($4::timestamptz IS NULL
+       OR (NOT $5::boolean AND (created_at, id) < ($4::timestamptz, $6::uuid))
+       OR ($5::boolean AND (created_at, id) > ($4::timestamptz, $6::uuid)))
 ORDER BY
-    CASE WHEN $4::boolean THEN created_at END ASC,
-    CASE WHEN $4::boolean THEN id END ASC,
-    CASE WHEN NOT $4::boolean THEN created_at END DESC,
-    CASE WHEN NOT $4::boolean THEN id END DESC
-LIMIT $6
+    CASE WHEN $5::boolean THEN created_at END ASC,
+    CASE WHEN $5::boolean THEN id END ASC,
+    CASE WHEN NOT $5::boolean THEN created_at END DESC,
+    CASE WHEN NOT $5::boolean THEN id END DESC
+LIMIT $7
 `
 
 type ListSessionsParams struct {
 	TenantID     pgtype.UUID        `json:"tenant_id"`
 	AgentID      pgtype.Text        `json:"agent_id"`
+	Metadata     []byte             `json:"metadata"`
 	AfterCreated pgtype.Timestamptz `json:"after_created"`
 	Ascending    bool               `json:"ascending"`
 	AfterID      pgtype.UUID        `json:"after_id"`
@@ -179,6 +195,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 	rows, err := q.db.Query(ctx, listSessions,
 		arg.TenantID,
 		arg.AgentID,
+		arg.Metadata,
 		arg.AfterCreated,
 		arg.Ascending,
 		arg.AfterID,
@@ -205,6 +222,7 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 			&i.DeletedAt,
 			&i.CreatorKind,
 			&i.CreatorID,
+			&i.EnvironmentID,
 		); err != nil {
 			return nil, err
 		}
@@ -216,27 +234,17 @@ func (q *Queries) ListSessions(ctx context.Context, arg ListSessionsParams) ([]S
 	return items, nil
 }
 
-const markSessionDeleted = `-- name: MarkSessionDeleted :exec
-UPDATE sessions SET deleted_at = clock_timestamp() WHERE id = $1 AND deleted_at IS NULL
+const lockVisibleSession = `-- name: LockVisibleSession :one
+SELECT id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id, environment_id FROM sessions WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE
 `
 
-func (q *Queries) MarkSessionDeleted(ctx context.Context, id pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, markSessionDeleted, id)
-	return err
-}
-
-const updateSessionMetadata = `-- name: UpdateSessionMetadata :one
-UPDATE sessions SET metadata = $3 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id
-`
-
-type UpdateSessionMetadataParams struct {
+type LockVisibleSessionParams struct {
 	TenantID pgtype.UUID `json:"tenant_id"`
 	ID       pgtype.UUID `json:"id"`
-	Metadata []byte      `json:"metadata"`
 }
 
-func (q *Queries) UpdateSessionMetadata(ctx context.Context, arg UpdateSessionMetadataParams) (Session, error) {
-	row := q.db.QueryRow(ctx, updateSessionMetadata, arg.TenantID, arg.ID, arg.Metadata)
+func (q *Queries) LockVisibleSession(ctx context.Context, arg LockVisibleSessionParams) (Session, error) {
+	row := q.db.QueryRow(ctx, lockVisibleSession, arg.TenantID, arg.ID)
 	var i Session
 	err := row.Scan(
 		&i.ID,
@@ -252,6 +260,54 @@ func (q *Queries) UpdateSessionMetadata(ctx context.Context, arg UpdateSessionMe
 		&i.DeletedAt,
 		&i.CreatorKind,
 		&i.CreatorID,
+		&i.EnvironmentID,
+	)
+	return i, err
+}
+
+const markSessionDeleted = `-- name: MarkSessionDeleted :exec
+UPDATE sessions SET deleted_at = clock_timestamp() WHERE id = $1 AND deleted_at IS NULL
+`
+
+func (q *Queries) MarkSessionDeleted(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, markSessionDeleted, id)
+	return err
+}
+
+const updateSession = `-- name: UpdateSession :one
+UPDATE sessions SET configuration = $3, metadata = $4 WHERE tenant_id = $1 AND id = $2 RETURNING id, tenant_id, engine, metadata, idempotency_key, request_hash, created_at, configuration, event_sequence, creation_request_hash, deleted_at, creator_kind, creator_id, environment_id
+`
+
+type UpdateSessionParams struct {
+	TenantID      pgtype.UUID `json:"tenant_id"`
+	ID            pgtype.UUID `json:"id"`
+	Configuration []byte      `json:"configuration"`
+	Metadata      []byte      `json:"metadata"`
+}
+
+func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error) {
+	row := q.db.QueryRow(ctx, updateSession,
+		arg.TenantID,
+		arg.ID,
+		arg.Configuration,
+		arg.Metadata,
+	)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.Engine,
+		&i.Metadata,
+		&i.IdempotencyKey,
+		&i.RequestHash,
+		&i.CreatedAt,
+		&i.Configuration,
+		&i.EventSequence,
+		&i.CreationRequestHash,
+		&i.DeletedAt,
+		&i.CreatorKind,
+		&i.CreatorID,
+		&i.EnvironmentID,
 	)
 	return i, err
 }

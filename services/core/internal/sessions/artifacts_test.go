@@ -268,8 +268,8 @@ func (s *fakeArtifactStorage) WithSessionDeletion(context.Context, string, strin
 	return nil
 }
 
-func (s *fakeArtifactStorage) UpdateSessionMetadata(context.Context, string, string, []byte) (Session, error) {
-	s.t.Fatal("unexpected call to UpdateSessionMetadata")
+func (s *fakeArtifactStorage) UpdateSession(context.Context, string, string, []byte, ConfigureSession) (Session, error) {
+	s.t.Fatal("unexpected call to UpdateSession")
 	return Session{}, nil
 }
 
@@ -291,6 +291,11 @@ func (s *fakeArtifactStorage) WithCreation(context.Context, string, func(context
 func (s *fakeArtifactStorage) FindCreation(context.Context, string, string) (CreationRecord, error) {
 	s.t.Fatal("unexpected call to FindCreation")
 	return CreationRecord{}, nil
+}
+
+func (s *fakeArtifactStorage) WithEnvironmentCreation(context.Context, string, EnvironmentIdentity, func(context.Context, StandaloneCreationTx) error) error {
+	s.t.Fatal("unexpected call to WithEnvironmentCreation")
+	return nil
 }
 
 func discard(content io.Reader, size int64) error {

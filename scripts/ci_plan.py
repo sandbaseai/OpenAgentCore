@@ -23,6 +23,7 @@ CI_INPUTS = {
     ".github/actions/node/action.yml": (*NODE_JOBS, "lint"),
     ".github/actions/mcode-companion/action.yml": ("native", "lint"),
     ".github/actions/e2b-provider/action.yml": ("api", "lint"),
+    ".github/actions/official-sdk/action.yml": ("backend", "api", "lint"),
     ".github/workflows/cache-warm.yml": ("lint",),
     "scripts/ci_plan.py": JOBS,
     "scripts/ci_plan_test.py": ("hygiene",),
@@ -54,7 +55,7 @@ SCRIPTS = (".py", ".sh", ".mjs", ".go", ".json")
 RULES = (
     (("apps/web/",), WEB, ("web", "web-acceptance")),
     (("services/web/",), (*GO, "Dockerfile"), ("distribution", "compose", "web", "web-acceptance")),
-    (("example/",), WEB, ("example",)),
+    (("example/",), WEB + (".sh", ".py"), ("example",)),
     (("docs/", "contracts/"), ("",), ("website",)),
     (("website/",), (*WEB, ".vue", ".md", ".sh"), ("website",)),
     (("services/core/",), CORE, ("backend", "api", "compose")),
@@ -86,6 +87,7 @@ RULES = (
       "scripts/generate-public-api"), SCRIPTS, JOBS),
     (("scripts/check-sqlc.py", "scripts/go-test-shard.py"), (".py",), ("backend",)),
     (("scripts/ci_",), (".py",), ("hygiene",)),
+    (("scripts/benchmark.", "docs/performance", "docs/zh/performance"), ("",), ("hygiene",)),
     ((".github/workflows/", ".github/actions/"), (".yml", ".yaml"), JOBS),
 )
 # Embedded files and test fixtures are executable inputs regardless of suffix.
@@ -100,6 +102,7 @@ RESOURCE_RULES = (
 )
 EXACT_INPUTS = {
     "services/core/internal/sandbox/testdata/node-diagnostics.json": ("web", "web-acceptance", "example"),
+    "services/core/internal/sessions/testdata/provisioning-categories.json": ("web", "web-acceptance", "example"),
     "services/core/internal/sandbox/testdata/deployment-contract.json": ("distribution",),
     "services/core/internal/sandbox/e2b/testdata/configuration-selectors.json": ("distribution",),
 }

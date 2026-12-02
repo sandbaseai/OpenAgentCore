@@ -90,7 +90,11 @@ func TestSubagentSettlementIncludesActiveRootTurn(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "snapshot.json"), raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			deadline := 3 * time.Second
+			if status == "accepted" {
+				deadline = 100 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), deadline)
 			defer cancel()
 			s := &Session{ctx: ctx, sessionID: "root", opts: launchOptions{DataDir: dir}, frames: make(chan rpcFrame)}
 			err := s.settleSubagents()

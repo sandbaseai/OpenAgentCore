@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"github.com/MiniMax-AI/OpenAgentCore/apps/daemon/internal/agent"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	"os"
 	"path/filepath"
 	"slices"
@@ -148,12 +150,11 @@ func TestNormaliseProviderConfig_Nil(t *testing.T) {
 
 func TestBuildSessionPlan_PinsModelProviderWhenProviderSet(t *testing.T) {
 	plan, err := BuildSessionPlan(testStateRoot(t), "conv-1/agent-1/codex", map[string]any{
-		"model": "fixture-model",
 		"model_provider": map[string]any{"protocol": "responses",
 			"base_url": "https://x/v1",
 			"api_key":  "sk-x",
 		},
-	}, nil)
+	}, proto.TurnSettings{Model: "fixture-model"}, nil)
 	if err != nil {
 		t.Fatalf("BuildSessionPlan: %v", err)
 	}
@@ -185,7 +186,7 @@ func TestBuildSessionPlan_PinsModelProviderWhenProviderSet(t *testing.T) {
 }
 
 func TestBuildSessionPlan_NoProviderLeavesBuiltinDefault(t *testing.T) {
-	plan, err := BuildSessionPlan(testStateRoot(t), "conv-1/agent-1/codex", nil, nil)
+	plan, err := BuildSessionPlan(testStateRoot(t), "conv-1/agent-1/codex", nil, proto.TurnSettings{}, nil)
 	if err != nil {
 		t.Fatalf("BuildSessionPlan: %v", err)
 	}
@@ -212,7 +213,7 @@ func mustReadFile(t *testing.T, path string) string {
 // Codex's default unbounded connection retries keep a Turn whose model host
 // is unreachable in progress forever.
 func TestModelConnectionRetriesStayBounded(t *testing.T) {
-	plan, err := BuildSessionPlan(t.TempDir(), "bounded", map[string]any{}, nil)
+	plan, err := BuildSessionPlan(t.TempDir(), "bounded", map[string]any{}, proto.TurnSettings{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,10 +222,22 @@ func TestModelConnectionRetriesStayBounded(t *testing.T) {
 	}
 }
 
+// An active Codex goal starts native turns on its own whenever its thread is
+// idle, which would run work after the Turn ends.
+func TestGoalsStayDisabled(t *testing.T) {
+	plan, err := BuildSessionPlan(t.TempDir(), "goals", map[string]any{}, proto.TurnSettings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.DisableFeatures, "goals") {
+		t.Fatal("goals stay enabled")
+	}
+}
+
 func TestProviderCredentialOnlyInNativeLoopEnvironment(t *testing.T) {
 	root := t.TempDir()
 	const token = "synthetic-private-provider-token"
-	plan, err := BuildSessionPlan(root, "stable-session", map[string]any{"model": "fixture-model", "model_provider": map[string]any{"protocol": "responses", "base_url": "https://model.example/v1", "api_key": token}}, nil)
+	plan, err := BuildSessionPlan(root, "stable-session", map[string]any{"model_provider": map[string]any{"protocol": "responses", "base_url": "https://model.example/v1", "api_key": token}}, proto.TurnSettings{Model: "fixture-model"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,10 +268,26 @@ func TestProviderCredentialOnlyInNativeLoopEnvironment(t *testing.T) {
 	}
 }
 
+func TestSessionsKeepNativeStateInOwnDirectories(t *testing.T) {
+	state := testStateRoot(t)
+	homes := map[string]bool{}
+	for _, key := range []string{"session-a", "session-b"} {
+		plan, err := BuildSessionPlan(state, key, nil, proto.TurnSettings{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := agent.CodexHistoryDir(state, key)
+		if got := nativeHomeFromPlan(plan); got != want || homes[got] {
+			t.Fatalf("CODEX_HOME for %s = %s, want its own %s", key, got, want)
+		}
+		homes[want] = true
+	}
+}
+
 func TestExplicitStateRootSurvivesRuntimeReplacement(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("OAC_RUNTIME_HOME", t.TempDir())
-	first, err := allocCodexHome(state, "stable-session")
+	first, err := sessionDir(state, "stable-session")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +296,7 @@ func TestExplicitStateRootSurvivesRuntimeReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("OAC_RUNTIME_HOME", t.TempDir())
-	second, err := allocCodexHome(state, "stable-session")
+	second, err := sessionDir(state, "stable-session")
 	if err != nil || second != first {
 		t.Fatal("instance identity changed native history", err)
 	}
@@ -278,16 +307,16 @@ func TestExplicitStateRootSurvivesRuntimeReplacement(t *testing.T) {
 	if err = os.WriteFile(unavailable, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = allocCodexHome(unavailable, "stable-session"); err == nil {
+	if _, err = sessionDir(unavailable, "stable-session"); err == nil {
 		t.Fatal("unavailable explicit root fell back")
 	}
 }
 
 func TestProviderHeadersRebuiltForEveryTurn(t *testing.T) {
 	root := t.TempDir()
-	opts := map[string]any{"model": "fixture", "model_provider": map[string]any{"protocol": "responses", "base_url": "https://example.test/v1", "api_key": "fixture", "headers": map[string]string{"X-Activity": "private-header-canary"}}}
+	opts := map[string]any{"model_provider": map[string]any{"protocol": "responses", "base_url": "https://example.test/v1", "api_key": "fixture", "headers": map[string]string{"X-Activity": "private-header-canary"}}}
 	for range 3 {
-		plan, err := BuildSessionPlan(root, "persistent", opts, nil)
+		plan, err := BuildSessionPlan(root, "persistent", opts, proto.TurnSettings{Model: "fixture"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

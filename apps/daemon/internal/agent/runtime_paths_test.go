@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -29,5 +30,78 @@ func TestStateDirRequiresAgentState(t *testing.T) {
 	got, err := StateDir(home, "codex", "../session-1/a b")
 	if want := filepath.Join(home, "runtime", "codex", "state", "session-1", "a_b"); err != nil || got != want {
 		t.Fatalf("sanitized state = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestRemoveSessionStateKeepsCurrentBetaCodexHistory(t *testing.T) {
+	stateRoot, runtimeRoot := t.TempDir(), t.TempDir()
+	const keep = "agents-api-11111111-1111-4111-8111-111111111111"
+	const other = "agents-api-22222222-2222-4222-8222-222222222222"
+	for _, root := range []string{stateRoot, runtimeRoot} {
+		for _, key := range []string{keep, other} {
+			dir := filepath.Join(root, "daemon", "agent-sessions", key)
+			got, err := CodexHistoryDir(root, key)
+			if err != nil || got != dir {
+				t.Fatalf("Codex history directory = %q, %v; want %q", got, err, dir)
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "history"), []byte(key), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := RemoveSessionState(stateRoot, runtimeRoot, keep); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{stateRoot, runtimeRoot} {
+		base := filepath.Join(root, "daemon", "agent-sessions")
+		body, err := os.ReadFile(filepath.Join(base, keep, "history"))
+		if err != nil || string(body) != keep {
+			t.Fatalf("current history lost: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(base, other)); !os.IsNotExist(err) {
+			t.Fatalf("other session history remains: %v", err)
+		}
+	}
+}
+
+func TestRemoveSessionStateKeepsOnlyTheNamedKey(t *testing.T) {
+	stateRoot, runtimeRoot := t.TempDir(), t.TempDir()
+	var kept, removed []string
+	for _, root := range []string{stateRoot, runtimeRoot} {
+		for _, kind := range []string{"codex", "claude-sdk"} {
+			keep, err := StateDir(root, kind, "keep")
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, _ := StateDir(root, kind, "other")
+			for _, dir := range []string{keep, other} {
+				if err := os.MkdirAll(filepath.Join(dir, "history"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kept, removed = append(kept, keep), append(removed, other)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(stateRoot, "runtime", ".DS_Store"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSessionState(stateRoot, runtimeRoot, "keep"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range kept {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("kept state removed: %v", err)
+		}
+	}
+	for _, dir := range removed {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("other state kept: %s", dir)
+		}
+	}
+	if err := RemoveSessionState(t.TempDir(), t.TempDir(), "keep"); err != nil {
+		t.Fatalf("empty roots: %v", err)
 	}
 }

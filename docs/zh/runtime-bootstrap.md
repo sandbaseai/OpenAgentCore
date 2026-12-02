@@ -1,7 +1,7 @@
 ---
 title: "Runtime 引导"
 source: docs/runtime-bootstrap.md
-source_hash: 5aaf319c3838cddd1a67cb7cc4381cd9cc478843d5e94db0005ce6f46cf0c380
+source_hash: d5a79695dcf5debab0458849a3a7ef75757896aa7e010c659725abbd78dbe634
 ---
 
 Runtime 引导协议连接沙箱提供商与其启动的托管 Runtime。提供商向 Runtime 交付一个引导文件，该文件是此次启动中 Runtime 唯一的认证输入，也是其 Environment 绑定的唯一来源。
@@ -51,10 +51,9 @@ oac-daemon connect --bootstrap-file /home/runtime/runtime-bootstrap.json
 | `version` | 精确的引导版本 `runtimebootstrap.Version` |
 | `core_url` | 以 `/api/v1` 结尾的 HTTP(S) 机器 API 基址，不含凭据、查询或片段 |
 | `device_id` | Core 签发的 daemon 身份的规范非零 UUID |
-| `harness` | 会话固定选择的 Harness 标识；托管 Runtime 只探测并注册此 Harness |
+| `harness` | 可选的会话 Harness 标识。指定时，托管 Runtime 只探测并注册此 Harness |
 | `credential` | Core 签发的非空 daemon 凭据，不含空白或 NUL |
 | `environment_id` | Runtime 所服务 Environment 的规范非零 UUID |
-| `session_id` | Runtime 保存其原生历史的 Session 的规范非零 UUID |
 | `workspace` | 工作区的干净绝对目录；打包的 Runtime 布局中为 `runtimebootstrap.RuntimeWorkspace`。Runtime 将其作为 `runtimebootstrap.PublicWorkspace`（`/workspace`）提供，这是应用与 Core 使用的路径 |
 | `suspend_control` | 必填布尔值。当且仅当提供商声明[检查点支持](./sandbox-provider.md)时，Core 将其置为 true，提供商原样转交 |
 
@@ -72,7 +71,7 @@ oac-daemon connect --bootstrap-file /home/runtime/runtime-bootstrap.json
 | --- | --- | --- |
 | 16 KiB（`runtimebootstrap.MaxBytes`） | 引导文档 | 解码器拒绝该文档，daemon 在连接前失败。 |
 
-Core 从分配所属会话派生 `harness`。组合镜像可以包含多个 Harness，但托管 Runtime 只探测所选 Harness；未知、缺失或不可用的选择会失败，不探测其他 Harness。启动协议版本为 3，Core、提供商辅助程序和 Runtime 镜像必须配套部署；安装不支持从另一发行版升级。自托管安装仍探测已安装的 Harness 集合。
+当分配已有所属会话时，Core 设置 `harness`。独立创建的 Environment 探测已安装的 Harness。显式选择的 Harness 不可用时，探测失败。启动协议版本为 4，Core、提供商辅助程序和 Runtime 镜像需配套部署。
 
 Runtime 验证输入，并负责认证与连接。启动成功仅证明交付完成：经过认证的连接、已准备的能力和执行就绪是 [Core–Runtime 协议](runtime-protocol.md) 下的独立观测；[Sandbox Provider 指南](sandbox-provider.md#four-distinct-readiness-facts) 列出各自证明的事实。
 
@@ -80,8 +79,8 @@ Runtime 验证输入，并负责认证与连接。启动成功仅证明交付完
 
 | 提供商 | 交付方式 |
 | --- | --- |
-| Docker | 将文件写入 Runtime 拥有的 home volume。 |
 | microsandbox、E2B | 在启动同一命令之前交付文件。 |
+| OpenSandbox | 通过 execd 上传文件，然后启动同一命令。 |
 
 
 ## 验证 {#verification}

@@ -49,14 +49,13 @@ oac-daemon connect --bootstrap-file /home/runtime/runtime-bootstrap.json
 | `version` | The exact bootstrap version, `runtimebootstrap.Version` |
 | `core_url` | HTTP(S) machine API base ending in `/api/v1`, without credentials, query or fragment |
 | `device_id` | Canonical nonzero UUID of the daemon identity Core issued |
-| `harness` | The immutable Session Harness identifier; only this Harness is probed and registered by a managed Runtime |
+| `harness` | Optional immutable Session Harness identifier. When set, the managed Runtime probes and registers only this Harness |
 | `credential` | Nonempty daemon credential Core issued, without whitespace or NUL |
 | `environment_id` | Canonical nonzero UUID of the Environment the Runtime serves |
-| `session_id` | Canonical nonzero UUID of the Session whose native history the Runtime keeps |
 | `workspace` | Clean absolute directory of the workspace, `runtimebootstrap.RuntimeWorkspace` in the packaged Runtime layout. The Runtime serves it as `runtimebootstrap.PublicWorkspace` (`/workspace`), the path applications and Core use |
 | `suspend_control` | Required boolean. Core sets it exactly when the Provider declares [checkpoint support](./sandbox-provider.md), and the Provider forwards it unchanged |
 
-The decoder rejects unknown, duplicate, missing and case-aliased fields, other versions and documents larger than `runtimebootstrap.MaxBytes`. Errors never include submitted values. A missing or malformed file fails before the daemon connects.
+The decoder rejects unknown, duplicate, missing required and case-aliased fields, other versions and documents larger than `runtimebootstrap.MaxBytes`. Errors never include submitted values. A missing or malformed file fails before the daemon connects.
 
 The file is the only authentication input for this launch: the daemon refuses to combine it with self-hosted enrollment options, and reads the credential into memory without saving it to a stored profile. Credentials never go in command arguments, environment variables or receipts. The provider keeps the file for process restarts and removes it only during explicit cleanup of the resources it owns.
 
@@ -70,7 +69,7 @@ When `suspend_control` is true, the daemon publishes its suspend control at `run
 | --- | --- | --- |
 | 16 KiB (`runtimebootstrap.MaxBytes`) | The bootstrap document | The decoder rejects it, and the daemon fails before it connects. |
 
-Core derives `harness` from the Session that owns the allocation. A combined image can contain several Harnesses, but its managed Runtime discovers only this selection; an unknown, missing or unavailable selection fails without probing another Harness. The bootstrap version is 3. Deploy matching Core, provider helpers and Runtime images; the installation does not support an upgrade from another release. Self-hosted installations continue to discover their installed Harness set.
+Core sets `harness` when the allocation has an owning Session. An independently created Environment discovers its installed Harnesses. An explicitly selected, unavailable Harness fails discovery. Deploy matching Core, Provider helpers and Runtime images for bootstrap version 4.
 
 The Runtime validates the input and owns authentication and connection. A successful launch proves only the handoff: an authenticated connection, prepared capabilities and execution readiness are separate observations under the [Core–Runtime protocol](./runtime-protocol.md), and the [Sandbox Provider guide](./sandbox-provider.md#four-distinct-readiness-facts) lists what each one proves.
 
@@ -78,8 +77,8 @@ The Runtime validates the input and owns authentication and connection. A succes
 
 | Provider | Delivery |
 | --- | --- |
-| Docker | Writes the file into the Runtime's owned home volume. |
 | microsandbox, E2B | Deliver the file before launching the same command. |
+| OpenSandbox | Uploads the file through execd, then launches the same command. |
 
 
 ## Verification

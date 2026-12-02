@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/deployment"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/runtimegateway"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 	"strings"
 	"testing"
@@ -26,11 +27,11 @@ func TestReviewStaleCandidateCannotReopenFinishedReservation(t *testing.T) {
 	reader.terminal = func() {
 		worker.schedulingObservations.handlerOutcome(t.Context(), "session", sessions.EnvironmentInputReservation{ID: "reservation", State: sessions.EnvironmentInputCancelled})
 	}
-	worker.dispatcher = &Dispatcher{SessionsReader: reader, DeploymentReader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) {
+	worker.dispatcher = &Dispatcher{Registry: runtimegateway.NewRegistry(), SessionsReader: reader, DeploymentReader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) {
 		return deployment.Allocation{ComputePhase: "waking"}, nil
 	}}}
 	schedule := workerSchedule{}
-	if _, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{}, true); err != nil {
+	if _, err := schedule.selectWork(t.Context(), worker, []string{"device"}, map[string]bool{}, true, worker.executionConcurrency()); err != nil {
 		t.Fatal(err)
 	}
 	worker.schedulingObservations.close(t.Context(), "unknown")

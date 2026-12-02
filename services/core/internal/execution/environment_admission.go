@@ -9,6 +9,7 @@ import (
 
 	obslog "github.com/MiniMax-AI/OpenAgentCore/internal/obs/log"
 
+	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/workspacefs"
 )
@@ -50,7 +51,7 @@ func (w *Worker) validateEnvironmentAdmission(ctx context.Context, engine string
 }
 
 func (w *Worker) validateCreation(ctx context.Context, input sessions.CreateSession) error {
-	if err := w.dispatcher.validateEngineInputs(input.Engine, input.Configuration, input.InitialInputs); err != nil {
+	if err := w.dispatcher.ValidateEngineInputs(input.Engine, input.Configuration, input.InitialInputs); err != nil {
 		return err
 	}
 	if preparedEnvironmentConfiguration(input.Configuration) {
@@ -61,8 +62,12 @@ func (w *Worker) validateCreation(ctx context.Context, input sessions.CreateSess
 		if err := json.Unmarshal(input.Configuration, &snapshot); err != nil {
 			return sessions.ErrInvalidInput
 		}
-		if snapshot.Environment.Type == "openai_hosted" {
+		// An attached Environment passed workspace and network admission when it was created.
+		if snapshot.Environment.Type == "openai_hosted" && input.EnvironmentID == "" {
 			if err := w.runtimes.validateWorkspaceAdmission(ctx); err != nil {
+				return err
+			}
+			if err := w.runtimes.validateNetworkAdmission(snapshot.Environment.Network); err != nil {
 				return err
 			}
 		}
@@ -205,4 +210,13 @@ func (m *runtimeManager) validateWorkspaceAdmission(ctx context.Context) error {
 		return workspacefs.ErrUnsupported
 	}
 	return workspacefs.ValidateCombination(*config.WorkspaceRequirements, *declaration, config.Resources.EnvironmentDiskMiB)
+}
+
+// validateNetworkAdmission checks the Environment network policy against the
+// current deployment: its Provider's declaration and its network cap.
+func (m *runtimeManager) validateNetworkAdmission(policy *v1.EnvironmentNetworkInput) error {
+	m.mu.Lock()
+	config := m.config
+	m.mu.Unlock()
+	return admitNetwork(config.NetworkSupport, config.Network, policy)
 }

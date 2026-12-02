@@ -33,15 +33,31 @@ func (p Policy) ValidateSessionConfiguration(engine string, configuration json.R
 			return sessions.ErrInvalidInput
 		}
 	}
-	if snapshot.Environment.Type != "none" {
-		// Current Runtime adapters cannot execute a restricted network policy.
-		// Admission must reject it before allocating compute. Runtime itself is
-		// not an enforcement boundary; new support needs outer isolation.
+	if snapshot.Environment.Type == "self_hosted" {
+		// No enforcement point exists outside a hosted sandbox.
 		if network := snapshot.Environment.Network; network != nil && network.Access != "enabled" {
-			return errors.New("This execution environment does not support disabled or restricted networking. Use enabled networking; Runtime does not provide network isolation.")
+			return errors.New("This execution environment does not support disabled or restricted networking. Use enabled networking.")
 		}
 	}
 	return validateDeclaredConfiguration(declaration, snapshot)
+}
+
+// ValidateSessionUpdate checks the configuration an update produces and that
+// the Harness applies each changed setting natively.
+func (p Policy) ValidateSessionUpdate(engine string, before, after json.RawMessage) error {
+	if err := p.ValidateSessionConfiguration(engine, after); err != nil {
+		return err
+	}
+	old, err := sessions.TurnSettingsOf(before)
+	if err != nil {
+		return err
+	}
+	updated, err := sessions.TurnSettingsOf(after)
+	if err != nil {
+		return err
+	}
+	declaration, _ := p.Harnesses().Lookup(engine)
+	return declaration.ValidateSessionUpdate(turnSettings(old), turnSettings(updated))
 }
 
 func (p Policy) canAdmitInputs(engine string, configuration json.RawMessage) bool {
@@ -52,7 +68,7 @@ func (p Policy) canAdmitInputs(engine string, configuration json.RawMessage) boo
 	return p.ValidateSessionConfiguration(engine, configuration) == nil
 }
 
-func (p Policy) validateEngineInputs(engine string, configuration json.RawMessage, inputs []sessions.Input) error {
+func (p Policy) ValidateEngineInputs(engine string, configuration json.RawMessage, inputs []sessions.Input) error {
 	declaration, ok := p.Harnesses().Lookup(engine)
 	if !ok {
 		return sessions.ErrInvalidInput

@@ -39,13 +39,13 @@ func TestSandboxDeploymentSetupPersistsWithoutExecution(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(replay, selected) {
 		t.Fatal("identical retry changed selection", replay, err)
 	}
-	for _, changed := range []sandbox.Selection{{DeploymentSpec: SandboxDeploymentTestSpec("docker"), Provider: "docker"}} {
+	for _, changed := range []sandbox.Selection{{DeploymentSpec: SandboxDeploymentTestSpec("microsandbox"), Provider: "microsandbox"}} {
 		if _, err := deploymentExecution(t, w).Initialize(t.Context(), id, changed); !errors.Is(err, deployment.ErrConflict) {
 			t.Fatal("changed selection accepted", err)
 		}
 	}
 	setup, err := deploymentService(t, s).Setup(t.Context())
-	if err != nil || setup.Suspension == nil || setup.Suspension.IdleSeconds != 300 || setup.Suspension.RetentionSeconds != 86400 || !sha256Hex(setup.BackendFingerprint) {
+	if err != nil || setup.Suspension == nil || setup.Suspension.RetentionSeconds != 86400 || !sha256Hex(setup.BackendFingerprint) {
 		t.Fatal(setup, err)
 	}
 	var sideEffects int

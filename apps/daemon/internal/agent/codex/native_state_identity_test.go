@@ -54,11 +54,11 @@ func TestNativeStateIdentitySurvivesExecutorRestart(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	root := testStateRoot(t)
-	cfg := defaultSessionConfig(root)
+	cfg := defaultSessionConfig(root, t.TempDir())
 	cfg.codexBinary = binary
 	cfg.logger = slog.New(slog.DiscardHandler)
 	id := "e4dd7710-9dab-449d-b6ec-ab0f74d05c2a"
-	req := proto.PromptRequestPayload{AgentKind: "codex", AgentStateKey: "agents-api-" + id, DisableExecutionEnvironment: true, DisableSubagents: true, AgentOptions: map[string]any{"model": "gpt-5.5", "model_provider": map[string]any{"protocol": "responses", "base_url": server.URL + "/v1", "api_key": "fixture"}}}
+	req := proto.PromptRequestPayload{AgentKind: "codex", AgentStateKey: "agents-api-" + id, DisableExecutionEnvironment: true, DisableSubagents: true, Turn: proto.TurnSettings{Model: "gpt-5.5"}, AgentOptions: map[string]any{"model_provider": map[string]any{"protocol": "responses", "base_url": server.URL + "/v1", "api_key": "fixture"}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	for i := 0; i < 2; i++ {
@@ -71,7 +71,7 @@ func TestNativeStateIdentitySurvivesExecutorRestart(t *testing.T) {
 		if i == 1 {
 			prompt = "Return the previous code."
 		}
-		turn, err := e.StartTurn(ctx, fmt.Sprintf("ops-%d", i), proto.TextInput(prompt), output)
+		turn, err := e.StartTurn(ctx, fmt.Sprintf("ops-%d", i), req.Turn, proto.TextInput(prompt), output)
 		if err != nil {
 			t.Fatal(err)
 		}

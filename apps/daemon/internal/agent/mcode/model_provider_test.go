@@ -16,7 +16,7 @@ func TestOptionsModelProviderProtocols(t *testing.T) {
 			req := testRequest(t)
 			req.AgentOptions["model_provider"].(map[string]any)["protocol"] = tc.protocol
 			req.AgentOptions["model_provider"].(map[string]any)["headers"] = map[string]string{"X-Activity": "private-header"}
-			req.AgentOptions["model"] = "chosen-model"
+			req.Turn.Model = "chosen-model"
 			opts, err := prepareOptions(testStateRoot(t), req, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -121,7 +121,7 @@ func TestOptionsAllowLoopbackProviderFixture(t *testing.T) {
 
 func TestOptionsWriteNativeThinkingEffort(t *testing.T) {
 	req := testRequest(t)
-	req.ExecutionControls.ReasoningEffort = "high"
+	req.Turn.ReasoningEffort = "high"
 	opts, err := prepareOptions(testStateRoot(t), req, nil)
 	if err != nil {
 		t.Fatal(err)

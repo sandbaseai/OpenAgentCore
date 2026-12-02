@@ -35,7 +35,7 @@ func TestToolObservations(t *testing.T) {
 		}
 		t.Run(source.ID, func(t *testing.T) {
 			out := make(chan proto.Envelope, 4)
-			s := &Session{runID: "run", out: out, cancelCtx: context.Background(), bufs: NewItemBuffers(), cfg: defaultSessionConfig(testStateRoot(t))}
+			s := &Session{runID: "run", out: out, cancelCtx: context.Background(), bufs: NewItemBuffers(), cfg: defaultSessionConfig(testStateRoot(t), t.TempDir())}
 			s.setThreadID("private-thread")
 			s.onTurnStarted(json.RawMessage(`{"threadId":"private-thread","turn":{"id":"private-turn"}}`))
 			raw := json.RawMessage(`{"threadId":"private-thread","turnId":"private-turn","item":` + item + `}`)
@@ -87,7 +87,7 @@ func TestCompletedCommandNULReachesWireAsText(t *testing.T) {
 	}
 	defer conn.Close()
 	out := make(chan proto.Envelope, 1)
-	session := &Session{runID: "run", out: out, cancelCtx: ctx, cfg: defaultSessionConfig(testStateRoot(t))}
+	session := &Session{runID: "run", out: out, cancelCtx: ctx, cfg: defaultSessionConfig(testStateRoot(t), t.TempDir())}
 	env, err := proto.NewEnvelope(proto.TypeToolCall, "run", proto.ToolCallPayload{ID: "cmd", Name: "Bash", Stage: "after"})
 	if err != nil {
 		t.Fatal(err)

@@ -136,6 +136,42 @@ func (w *Worker) bindSessionDevice(ctx context.Context, session sessions.Session
 	return false, nil
 }
 
+// harnessUnavailable reports whether the Runtime bound to the Session is
+// connected and reports the Session's Harness missing or unavailable, or lacks
+// the retained native history the Environment requires.
+func (w *Worker) harnessUnavailable(ctx context.Context, tenantID, sessionID string) (bool, error) {
+	session, err := w.dispatcher.SessionsReader.GetSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return false, nilIfNotFound(err)
+	}
+	bound, err := w.dispatcher.SessionsReader.GetSessionDevice(ctx, tenantID, sessionID)
+	if err != nil {
+		return false, nilIfNotFound(err)
+	}
+	peer, err := w.dispatcher.authorizedPeer(ctx, bound.ID)
+	if err != nil {
+		return false, nil
+	}
+	info, found, known := peer.AgentKindStatus(session.Engine)
+	if !known || !found || !info.Available {
+		return known, nil
+	}
+	environment, err := w.dispatcher.SessionsReader.GetSessionEnvironment(ctx, tenantID, sessionID)
+	if err != nil {
+		return false, nilIfNotFound(err)
+	}
+	// A Runtime without retained native history cannot serve an Environment
+	// that keeps its history outside compute.
+	return w.dispatcher.validateEnvironmentHistory(session.Engine, environment, info.Capabilities.RetainedNativeHistory.IsSupported()) != nil, nil
+}
+
+func nilIfNotFound(err error) error {
+	if errors.Is(err, sessions.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 func (w *Worker) ready(ctx context.Context, deviceID string, session sessions.Session, snapshot Snapshot) bool {
 	peer, err := w.dispatcher.authorizedPeer(ctx, deviceID)
 	if err != nil {

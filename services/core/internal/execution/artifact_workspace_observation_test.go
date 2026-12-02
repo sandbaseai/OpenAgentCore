@@ -64,7 +64,7 @@ func TestArtifactWorkspaceScopePreservesPreparationAndRelease(t *testing.T) {
 			peer.Start()
 			defer peer.Close("test")
 			session := sessions.Session{ID: "session", TenantID: "tenant", Engine: "codex"}
-			environment := sessions.Environment{ID: "environment", SessionID: "session", TenantID: "tenant", Configuration: json.RawMessage(`{"type":"openai_hosted"}`)}
+			environment := sessions.Environment{ID: "environment", AttachedSessionID: "session", TenantID: "tenant", Configuration: json.RawMessage(`{"type":"openai_hosted"}`)}
 			ctx := t.Context()
 			if mode != "unscoped" {
 				ctx = withArtifactObservation(ctx, "session", "turn")

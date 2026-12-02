@@ -140,8 +140,9 @@ func validateGenerationJSON(raw []byte, kind string) error {
 			return err
 		}
 		if bootstrap := request["bootstrap"]; bootstrap != nil {
-			if _, err := generationObject(bootstrap, "TenantID EnvironmentID AllocationID SessionID DeviceID CoreURL Credential Harness SuspendControl", "Workspace", "Workspace"); err != nil {
-				return err
+			fields, err := generationObject(bootstrap, "TenantID EnvironmentID AllocationID DeviceID CoreURL Credential SuspendControl Egress", "Workspace Harness", "Workspace")
+			if err != nil || string(fields["Harness"]) == `""` {
+				return sandbox.ErrInvalid
 			}
 		}
 	}

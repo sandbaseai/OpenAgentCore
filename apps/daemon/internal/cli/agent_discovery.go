@@ -45,7 +45,7 @@ func discoverAgentCLIs(parent context.Context, rc *runContext, profile string, d
 		running.Go(func() {
 			p := &probes[i]
 			started := time.Now()
-			p.runtime = declaration.Discover(parent, agent.DiscoveryOptions{Profile: profile, StateRoot: stateRoot, RuntimeRoot: runtimeRoot, Stdout: &p.stdout, Stderr: &p.stderr}, declaration.Info())
+			p.runtime = declaration.Discover(parent, agent.DiscoveryOptions{StateRoot: stateRoot, RuntimeRoot: runtimeRoot, Stdout: &p.stdout, Stderr: &p.stderr}, declaration.Info())
 			obslog.Ctx(parent).Info("runtime startup stage", "stage", "harness_discovery", "harness_kind", declaration.Kind, "duration_ms", float64(time.Since(started))/float64(time.Millisecond), "available", p.runtime != nil && p.runtime.Info.Available)
 		})
 	}

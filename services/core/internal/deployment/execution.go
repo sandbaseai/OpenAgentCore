@@ -148,6 +148,9 @@ func (e *ExecutionOperations) ClassifyChange(ctx context.Context, installation s
 		if err != nil {
 			return err
 		}
+		if input.NetworkOmitted && previous.Provider != "" {
+			input.Network = previous.Specification.Network
+		}
 		resolved, err := e.service.registry.ResolveChange(input, previous.selection())
 		if err != nil {
 			return configurationError(err)
@@ -287,7 +290,7 @@ func (e *ExecutionOperations) saveSelection(tx DeploymentTx, d Record, input san
 		if err != nil {
 			return err
 		}
-		profiles[name] = ComputeProfileRecord{Generation: d.Generation + uint64(i) + 1, Specification: sandbox.DeploymentSpec{Resources: p.Resources, Workspace: input.Workspace}, Configuration: configurationJSON(record.Public), Metadata: configurationJSON(record.Metadata)}
+		profiles[name] = ComputeProfileRecord{Generation: d.Generation + uint64(i) + 1, Specification: sandbox.DeploymentSpec{Resources: p.Resources, Workspace: input.Workspace, Network: input.Network}, Configuration: configurationJSON(record.Public), Metadata: configurationJSON(record.Metadata)}
 	}
 	return tx.SaveSelection(SelectionRecord{ComputeProfiles: profiles, InstallationID: d.InstallationID, Provider: input.Provider, BackendFingerprint: description.BackendFingerprint, Mode: string(description.Mode),
 		Generation: d.Generation + uint64(len(profiles)) + 1, Specification: specification,

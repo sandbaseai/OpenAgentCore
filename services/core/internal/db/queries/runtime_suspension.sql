@@ -12,9 +12,10 @@ RETURNING *;
 -- name: TouchRuntimeActivity :exec
 UPDATE runtime_allocations a
 SET compute_activity_at = CASE WHEN a.state = 'released' AND a.compute_wake_requested THEN a.compute_activity_at ELSE clock_timestamp() END, compute_wake_requested = true
-FROM environments e JOIN sessions s ON s.id = e.session_id
-WHERE a.environment_id = e.id AND s.tenant_id = sqlc.arg(tenant_id)
-    AND e.id = sqlc.arg(environment_id) AND s.deleted_at IS NULL
+FROM environments e
+WHERE a.environment_id = e.id AND e.tenant_id = sqlc.arg(tenant_id)
+    AND e.id = sqlc.arg(environment_id)
+    AND EXISTS (SELECT 1 FROM sessions s WHERE s.environment_id = e.id AND s.deleted_at IS NULL)
     AND ((a.state = 'running' AND a.compute_phase <> 'disabled') OR a.id = sqlc.narg(retained_id)::uuid);
 
 -- name: ClearRuntimeWake :exec
@@ -26,30 +27,46 @@ WHERE id = $1 AND compute_phase = 'running' AND compute_activity_at <= $2;
 SELECT clock_timestamp()::timestamptz AS observed_at,
     GREATEST(a.compute_activity_at, a.compute_phase_changed_at,
     (SELECT max(f.settled_at) FROM environment_file_writes f WHERE f.environment_id = e.id))::timestamptz AS last_activity,
-    (EXISTS (SELECT 1 FROM turns t WHERE t.session_id = e.session_id AND t.status IN ('queued','in_progress','waiting'))
-     OR EXISTS (SELECT 1 FROM subagent_turns t WHERE t.session_id = e.session_id AND t.status IN ('queued','in_progress','waiting'))
-     OR EXISTS (SELECT 1 FROM environment_input_reservations r WHERE r.session_id = e.session_id AND r.state = 'pending')
+    (EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.status IN ('queued','in_progress','waiting'))
+     OR EXISTS (SELECT 1 FROM subagent_turns t WHERE t.session_id = s.id AND t.status IN ('queued','in_progress','waiting'))
+     OR EXISTS (SELECT 1 FROM environment_input_reservations r WHERE r.session_id = s.id AND r.state = 'pending')
      OR EXISTS (SELECT 1 FROM environment_file_writes f WHERE f.environment_id = e.id AND f.state = 'pending'))::boolean AS busy,
     a.compute_wake_requested
 FROM runtime_allocations a JOIN environments e ON e.id = a.environment_id
+LEFT JOIN sessions s ON s.environment_id = e.id AND s.deleted_at IS NULL
 WHERE a.id = $1;
+
+-- name: RecordStandaloneActivity :exec
+UPDATE runtime_allocations a SET compute_activity_at = clock_timestamp()
+FROM environments e
+WHERE e.id = $1 AND NOT e.session_owned AND a.environment_id = e.id AND a.state <> 'released';
+
+-- name: EndUnattachedStandaloneEnvironment :exec
+-- An unattached standalone Environment whose compute is gone or being removed has nothing to resume, so it ends.
+-- One that never had compute is waiting for its first placement and stays.
+UPDATE environments e SET status = 'expired'
+FROM environment_liveness l
+WHERE e.id = $1 AND l.id = e.id AND l.active AND NOT e.session_owned
+  AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.environment_id = e.id AND s.deleted_at IS NULL)
+  AND EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id)
+  AND NOT EXISTS (SELECT 1 FROM runtime_allocations a WHERE a.environment_id = e.id AND a.state IN ('creating', 'running'));
 
 -- name: RuntimeComputeBlocksAdmission :one
 SELECT EXISTS (
-    SELECT 1 FROM runtime_allocations a JOIN environments e ON e.id = a.environment_id
-    WHERE e.session_id = $1 AND a.state <> 'released' AND a.compute_phase NOT IN ('disabled', 'running')
+    SELECT 1 FROM runtime_allocations a JOIN sessions s ON s.environment_id = a.environment_id
+    WHERE s.id = $1 AND a.state <> 'released' AND a.compute_phase NOT IN ('disabled', 'running')
 )::boolean;
 
 -- name: RecordRuntimeTerminalActivity :exec
 UPDATE runtime_allocations a SET compute_activity_at = clock_timestamp()
-FROM environments e
-WHERE a.environment_id = e.id AND e.session_id = $1
+FROM sessions s
+WHERE a.environment_id = s.environment_id AND s.id = $1
     AND a.state = 'running';
 
 -- name: SessionHasRuntimeNode :one
 SELECT EXISTS (
-    SELECT 1 FROM runtime_allocations a JOIN environments e ON e.id = a.environment_id
-    WHERE e.session_id = $1 AND a.state <> 'released' AND a.node_id IS NOT NULL
+    SELECT 1 FROM runtime_allocations a JOIN sessions s ON s.environment_id = a.environment_id
+    WHERE s.id = $1 AND a.state <> 'released' AND a.node_id IS NOT NULL
 )::boolean;
 
 -- name: CountRuntimeComputeReservations :one
@@ -79,3 +96,6 @@ SET node_id=sqlc.arg(destination)::uuid, compute_phase=sqlc.arg(phase),
     compute_state=sqlc.arg(state)::jsonb, compute_revision=a.compute_revision+1,
     compute_phase_changed_at=CASE WHEN a.compute_phase=sqlc.arg(phase)::text THEN a.compute_phase_changed_at ELSE clock_timestamp() END
 FROM moved WHERE a.id=moved.id RETURNING a.*;
+
+-- name: GetSessionEnvironmentID :one
+SELECT environment_id FROM sessions WHERE id = $1;

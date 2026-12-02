@@ -67,7 +67,7 @@ else:
 	paths := testProviderPaths(t, helper, state)
 	id := uuid.NewString()
 	selection := deployment.Setup{InstallationID: id, Provider: "e2b", Mode: "direct", Generation: 1, UsesCredential: true,
-		Specification: sandbox.DeploymentSpec{Resources: sandbox.Resources{CPUs: 2, MemoryMiB: 2048}},
+		Specification: sandbox.DeploymentSpec{Network: sandbox.DefaultNetwork(), Resources: sandbox.Resources{CPUs: 2, MemoryMiB: 2048}},
 		Configuration: &e2b.DeploymentConfiguration{APIKey: "synthetic-private-key", Template: "runtime:" + uuid.NewString()}}
 	allocation := func(context.Context, sandbox.Reference) (deployment.Setup, error) { return selection, nil }
 	s := &managedSetup{capacity: testSandboxCapacity(t), processPaths: paths, registry: providers.Builtin(), installationID: id,
@@ -152,10 +152,10 @@ func TestInitialE2BPublicTemplateOutsideTeamIsRejected(t *testing.T) {
 
 func TestManagedSetupRoutesProviderWithoutCredentialRequirement(t *testing.T) {
 	s := &managedSetup{capacity: testSandboxCapacity(t)}
-	config := &execution.RuntimeProvider{ProviderKind: "docker"}
+	config := &execution.RuntimeProvider{ProviderKind: "microsandbox"}
 	candidate, err := s.routeGenerations(
 		execution.PreparedRuntimeDeployment{Config: config},
-		deployment.Setup{Provider: "docker", Mode: "nodes"},
+		deployment.Setup{Provider: "microsandbox", Mode: "nodes"},
 	)
 	if err != nil || candidate.Config != config || candidate.FenceCredential != nil || candidate.VerifyCredential != nil {
 		t.Fatalf("explicit no-credential provider required credential routing: %v", err)

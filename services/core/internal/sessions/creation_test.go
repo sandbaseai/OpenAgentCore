@@ -34,6 +34,7 @@ type fakeCreationTx struct {
 	saveInitialFiles           func() error
 	saveSetup                  func() error
 	createEnvironment          func() (string, error)
+	attachEnvironment          func() error
 	pruneChanges               func() error
 	auditCreation              func() error
 	loadSession                func() (Session, error)
@@ -85,7 +86,12 @@ func (f *fakeCreationTx) SaveSetup(_ context.Context, setup environmentconfig.Se
 	return f.saveSetup()
 }
 
-func (f *fakeCreationTx) CreateEnvironment(context.Context) (string, error) {
+func (f *fakeCreationTx) AttachEnvironment(_ context.Context, environment string) error {
+	f.record("AttachEnvironment", f.attachEnvironment != nil, environment)
+	return f.attachEnvironment()
+}
+
+func (f *fakeCreationTx) CreateEnvironment(context.Context, json.RawMessage, bool) (string, error) {
 	f.record("CreateEnvironment", f.createEnvironment != nil)
 	return f.createEnvironment()
 }
@@ -122,6 +128,11 @@ func (s *fakeStorage) WithCreation(ctx context.Context, tenant string, apply fun
 func (s *fakeStorage) FindCreation(_ context.Context, tenant, key string) (CreationRecord, error) {
 	s.record("FindCreation", s.findCreation != nil, tenant, key)
 	return s.findCreation()
+}
+
+func (s *fakeStorage) WithEnvironmentCreation(context.Context, string, EnvironmentIdentity, func(context.Context, StandaloneCreationTx) error) error {
+	s.record("WithEnvironmentCreation", false)
+	return nil
 }
 
 // fingerprints is a fake FingerprintProviderKey that keeps keys apart.
@@ -207,8 +218,8 @@ func TestPrepareCreation(t *testing.T) {
 	}{
 		"invalid creator": {func(input *CreateSession) { input.Creator = identity.Subject{} }, fingerprints, ErrInvalidInput},
 		"invalid engine":  {func(input *CreateSession) { input.Engine = "Codex" }, fingerprints, ErrInvalidInput},
-		"blank key":       {func(input *CreateSession) { input.IdempotencyKey = " " }, fingerprints, ErrInvalidInput},
-		"long key":        {func(input *CreateSession) { input.IdempotencyKey = strings.Repeat("k", 129) }, fingerprints, ErrInvalidInput},
+		"empty key":       {func(input *CreateSession) { input.IdempotencyKey = "" }, fingerprints, ErrInvalidInput},
+		"long key":        {func(input *CreateSession) { input.IdempotencyKey = strings.Repeat("k", 257) }, fingerprints, ErrInvalidInput},
 		"configuration over 512K": {func(input *CreateSession) {
 			input.Configuration = json.RawMessage(`"` + strings.Repeat("x", 512*1024) + `"`)
 		}, fingerprints, ErrInvalidInput},
@@ -410,8 +421,8 @@ func TestCreateSession(t *testing.T) {
 		if err != nil || !result.Created || result.Cursor != 4 || result.Session.Engine != "loaded" {
 			t.Fatalf("result %+v, %v", result, err)
 		}
-		want := []string{"UpsertSession create", "LockSkills skill_a", "ReadSkillVersion skill_a 3", "SaveModelExecution https://model.example/v1",
-			"SaveExecutionConfiguration available " + uuid.Nil.String(), "SaveInitialFiles 1", "SaveSetup skill_a@3", "CreateEnvironment",
+		want := []string{"UpsertSession create", "LockSkills skill_a", "ReadSkillVersion skill_a 3", "CreateEnvironment", "SaveInitialFiles 1", "SaveSetup skill_a@3",
+			"SaveModelExecution https://model.example/v1", "SaveExecutionConfiguration available " + uuid.Nil.String(),
 			"LoadEnvironmentInput", `CreateInputReservation <key> [{"kind":"message","payload":` + hi + `}] initial`, "LoadEnvironmentInput",
 			"PruneChanges", "AuditCreation session:session environment:environment:session", "LoadSession"}
 		if strings.Join(calls, "\n") != strings.Join(want, "\n") {
@@ -440,7 +451,7 @@ func TestCreateSession(t *testing.T) {
 			if external {
 				spec = json.RawMessage(`{"workspace":{}}`)
 			}
-			tx.lockDeployment = returns(placement.Deployment{InstallationID: "installation", Provider: "docker", Mode: string(sandbox.DeploymentNodes), Generation: 5, Specification: spec})
+			tx.lockDeployment = returns(placement.Deployment{InstallationID: "installation", Provider: "microsandbox", Mode: string(sandbox.DeploymentNodes), Generation: 5, Specification: spec})
 			tx.createEnvironment = returns("environment")
 			_, err, _ := runCreation(t, rules, tx, creationInput("openai_hosted"))
 			if external != errors.Is(err, ErrInvalidInput) {
@@ -457,13 +468,13 @@ func TestCreateSession(t *testing.T) {
 		calls []string
 	}{
 		{"a reset closes hosted admission", rules, func(tx *fakeCreationTx) {
-			tx.lockDeployment = returns(placement.Deployment{InstallationID: "installation", Provider: "docker", Resetting: true})
+			tx.lockDeployment = returns(placement.Deployment{InstallationID: "installation", Provider: "microsandbox", Resetting: true})
 		}, placement.ErrResetAdmission, []string{"UpsertSession create", "LockDeployment"}},
 		{"an unconfigured deployment still rejects admission", rules, func(tx *fakeCreationTx) {
 			tx.lockDeployment = returns(placement.Deployment{Mode: string(sandbox.DeploymentNodes)})
 		}, placement.ErrNodeUnavailable, []string{"UpsertSession create", "LockDeployment"}},
 		{"an invalid deployment still rejects admission", rules, func(tx *fakeCreationTx) {
-			tx.lockDeployment = returns(placement.Deployment{InstallationID: "installation", Provider: "docker", Mode: string(sandbox.DeploymentNodes), Specification: json.RawMessage(`[]`)})
+			tx.lockDeployment = returns(placement.Deployment{InstallationID: "installation", Provider: "microsandbox", Mode: string(sandbox.DeploymentNodes), Specification: json.RawMessage(`[]`)})
 		}, placement.ErrAdmissionClosed, []string{"UpsertSession create", "LockDeployment"}},
 		{"hosted creation needs rules", nil, func(*fakeCreationTx) {}, nil, []string{"UpsertSession create"}},
 	} {
@@ -593,7 +604,7 @@ func TestFindSessionCreation(t *testing.T) {
 		{"missing creation", "create", request, creator, fingerprints, func() (CreationRecord, error) { return CreationRecord{}, ErrNotFound }, ErrNotFound, []string{"FindCreation tenant create"}},
 		{"another creator", "create", request, identity.Subject{Kind: "user", ID: "stranger"}, fingerprints, found, ErrIdempotencyConflict, []string{"FindCreation tenant create"}},
 		{"no intent", "create", nil, creator, nil, nil, ErrInvalidInput, nil},
-		{"invalid key", " ", request, creator, nil, nil, ErrInvalidInput, nil},
+		{"invalid key", "", request, creator, nil, nil, ErrInvalidInput, nil},
 		{"invalid creator", "create", request, identity.Subject{}, nil, nil, ErrInvalidInput, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
