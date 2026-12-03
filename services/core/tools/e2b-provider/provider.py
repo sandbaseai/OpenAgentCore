@@ -163,7 +163,7 @@ def network_options(bootstrap):
     any other port is also allowed by its public addresses."""
     egress = bootstrap['Egress']
     if egress['public']:
-        return {'deny_out': list(BLOCKED_RANGES)}
+        return {'allow_public_traffic': False, 'deny_out': list(BLOCKED_RANGES)}
     core = urlsplit(bootstrap['CoreURL'])
     targets = [(core.hostname, core.port or (443 if core.scheme == 'https' else 80))]
     for endpoint in egress['endpoints']:
@@ -181,7 +181,7 @@ def network_options(bootstrap):
             allowed.add(host)
         if port not in (80, 443):
             allowed.update(f'{a}/32' for a in public_ipv4(host))
-    return {'deny_out': [ALL_TRAFFIC, '::/0'], 'allow_out': sorted(allowed)}
+    return {'allow_public_traffic': False, 'deny_out': [ALL_TRAFFIC, '::/0'], 'allow_out': sorted(allowed)}
 
 
 class Provider:

@@ -12,8 +12,9 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from e2b import SandboxState
-from e2b.exceptions import AuthenticationException, SandboxNotFoundException
+import httpx
+from e2b import Sandbox, SandboxState
+from e2b.exceptions import AuthenticationException, SandboxException, SandboxNotFoundException
 
 import provider
 from provider import Provider
@@ -90,14 +91,32 @@ class ProviderTest(Fixture):
         self.assertEqual(self.record()['connection']['envd_access_token'], 'private-envd-secret')
         self.api.connect.assert_not_called()
 
+    def test_sdk_create_disables_public_ingress_for_every_egress_mode(self):
+        for mode, public, domains in [('public', True, []), ('disabled', False, []),
+                                      ('restricted', False, ['pypi.org'])]:
+            with self.subTest(mode=mode):
+                bootstrap = dict(self.request['Bootstrap'], Egress={
+                    'public': public, 'domains': domains, 'endpoints': [], 'private_domains': []})
+                network = provider.network_options(bootstrap)
+                with patch.object(httpx.Client, 'send', autospec=True) as send:
+                    send.side_effect = lambda client, request, **kwargs: httpx.Response(
+                        400, json={'code': 400, 'message': 'fixture'}, request=request)
+                    with self.assertRaises(SandboxException):
+                        Sandbox.create(template='fixture', api_key='fixture', network=network, retries=0)
+                send.assert_called_once()
+                wire = json.loads(send.call_args.args[1].content)['network']
+                self.assertIs(wire['allowPublicTraffic'], False)
+                self.assertEqual(wire['denyOut'], network['deny_out'])
+                self.assertEqual(wire.get('allowOut'), network.get('allow_out'))
+
     def test_create_maps_egress_to_network_options(self):
         provider = __import__('provider')
         public = provider.network_options(self.request['Bootstrap'])
-        self.assertEqual(public, {'deny_out': list(provider.BLOCKED_RANGES)})
+        self.assertEqual(public, {'allow_public_traffic': False, 'deny_out': list(provider.BLOCKED_RANGES)})
         closed = dict(self.request['Bootstrap'], Egress={'public': False, 'private_domains': [], 'domains': ['pypi.org'], 'endpoints': ['api.model.example:443', 'models.example:8443']})
         with patch.object(provider, 'public_ipv4', side_effect=lambda host: {'models.example': ['203.0.113.9']}.get(host, [])):
             self.assertEqual(provider.network_options(closed),
-                             {'deny_out': ['0.0.0.0/0', '::/0'], 'allow_out': ['203.0.113.9/32', 'api.model.example', 'core.example', 'models.example', 'pypi.org']})
+                             {'allow_public_traffic': False, 'deny_out': ['0.0.0.0/0', '::/0'], 'allow_out': ['203.0.113.9/32', 'api.model.example', 'core.example', 'models.example', 'pypi.org']})
         literals = dict(closed, CoreURL='https://10.0.0.5:8443', Egress=dict(closed['Egress'], endpoints=['8.8.8.8:443', '10.1.2.3:8000']))
         with patch.object(provider, 'public_ipv4', return_value=[]):
             self.assertEqual(provider.network_options(literals)['allow_out'], ['8.8.8.8/32', 'pypi.org'])
