@@ -43,9 +43,10 @@ const scratch = await mkdtemp(join(tmpdir(), 'oac-creative-check-'));
 try {
   const bare = join(scratch, 'bare');
   await mkdir(bare);
-  for (const [command, version] of [['hyperframes', pinned.hyperframes], ['remotion', pinned['@remotion/cli']]]) {
+  // `remotion --version` exits 1 after printing help; `remotion help` prints the CLI version and exits 0.
+  for (const [command, args, version] of [['hyperframes', ['--version'], pinned.hyperframes], ['remotion', ['help'], pinned['@remotion/cli']]]) {
     for (const [binary, prefix] of [[command, []], ['npx', ['--no', '--', command]]]) {
-      const text = run(binary, [...prefix, '--version'], { cwd: bare, env: { ...process.env, npm_config_offline: 'true' } });
+      const text = run(binary, [...prefix, ...args], { cwd: bare, env: { ...process.env, npm_config_offline: 'true' } });
       if (!text.includes(version)) throw new Error(`${binary} ${command} does not report ${version}:\n${text.slice(-2000)}`);
     }
   }
