@@ -2,5 +2,10 @@
   "name": "oac-creative-tools",
   "private": true,
   "version": "1.0.0",
-  "dependencies": { "playwright": "1.61.1" }
+  "dependencies": {
+    "@remotion/cli": "4.0.551",
+    "hyperframes": "0.8.151",
+    "playwright": "1.61.1",
+    "remotion": "4.0.551"
+  }
 }
