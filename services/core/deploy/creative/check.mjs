@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { accessSync, constants } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -25,6 +25,8 @@ const run = (command, args, options = {}) => {
   if (result.status !== 0) throw new Error(`${command} check failed:\n${(result.stderr || result.stdout)?.slice(-8000) || result.error?.message || 'unknown process failure'}`);
   return result.stdout;
 };
+// Matches install.sh, which tests the same paths with `[ -x ]`.
+const executable = path => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
 run('ffmpeg', ['-version']);
 run('ffprobe', ['-version']);
 if (!run('fc-match', ['-f', '%{family}', ':lang=zh-cn']).includes('Noto')) throw new Error('CJK font unavailable');
@@ -37,36 +39,36 @@ if (output) {
   probeVideo(resolve(output, 'creative-check.mp4'), 640, 360);
 }
 
+const shell = toolEnv.CHROME_HEADLESS_SHELL_PATH;
+if (!executable(shell)) throw new Error(`Chrome Headless Shell unavailable: ${shell}`);
+const shellVersion = run(shell, ['--version']).trim();
+if (!run(shell, ['--no-sandbox', '--dump-dom', 'about:blank']).includes('<body></body>')) throw new Error('Chrome Headless Shell did not render about:blank');
+
 // Global CLIs must resolve from the image, never from a registry download.
 const pinned = JSON.parse(await readFile('/opt/oac-creative/package.json', 'utf8')).dependencies;
+if (!executable('/usr/local/bin/hyperframes')) throw new Error('hyperframes unavailable');
 const scratch = await mkdtemp(join(tmpdir(), 'oac-creative-check-'));
+let captureMode = null;
 try {
   const bare = join(scratch, 'bare');
   await mkdir(bare);
-  // `remotion --version` exits 1 after printing help; `remotion help` prints the CLI version and exits 0.
-  for (const [command, args, version] of [['hyperframes', ['--version'], pinned.hyperframes], ['remotion', ['help'], pinned['@remotion/cli']]]) {
-    for (const [binary, prefix] of [[command, []], ['npx', ['--no', '--', command]]]) {
-      const text = run(binary, [...prefix, ...args], { cwd: bare, env: { ...process.env, npm_config_offline: 'true' } });
-      if (!text.includes(version)) throw new Error(`${binary} ${command} does not report ${version}:\n${text.slice(-2000)}`);
-    }
+  for (const [binary, prefix] of [['hyperframes', []], ['npx', ['--no', '--', 'hyperframes']]]) {
+    const text = run(binary, [...prefix, '--version'], { cwd: bare, env: { ...process.env, npm_config_offline: 'true' } });
+    if (!text.includes(pinned.hyperframes)) throw new Error(`${binary} hyperframes does not report ${pinned.hyperframes}:\n${text.slice(-2000)}`);
   }
 
-  if (!existsSync(toolEnv.REMOTION_BROWSER_EXECUTABLE)) throw new Error('Remotion Chrome Headless Shell unavailable');
-  const project = join(scratch, 'remotion');
+  // A one-second composition rendered by HyperFrames with the Chrome Headless Shell from HYPERFRAMES_BROWSER_PATH.
+  const project = join(scratch, 'hyperframes');
   await mkdir(project);
-  await symlink('/opt/oac-creative/node_modules', join(project, 'node_modules'));
-  await writeFile(join(project, 'package.json'), '{"private":true}\n');
-  await writeFile(join(project, 'index.js'), `import { AbsoluteFill, Composition, registerRoot } from 'remotion';
-import { createElement as h } from 'react';
-const Check = () => h(AbsoluteFill, { style: { background: '#172033', color: 'white', fontSize: 32, fontFamily: 'Noto Sans CJK SC' } }, '制作环境 Ready');
-registerRoot(() => h(Composition, { id: 'Check', component: Check, durationInFrames: 6, fps: 6, width: 320, height: 180 }));
-`);
-  const film = output ? resolve(output, 'remotion-check.mp4') : join(project, 'remotion-check.mp4');
-  run('remotion', ['render', 'index.js', 'Check', film, `--browser-executable=${toolEnv.REMOTION_BROWSER_EXECUTABLE}`, '--bundle-cache=false', '--concurrency=1', '--log=error'], { cwd: project });
+  await writeFile(join(project, 'index.html'), '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>html,body{margin:0;width:320px;height:180px;background:#172033;color:white;font:32px "Noto Sans CJK SC",sans-serif}</style><div id="root" data-composition-id="main" data-no-timeline data-start="0" data-duration="1" data-width="320" data-height="180"><h1 class="clip" data-start="0" data-duration="1" data-track-index="0">制作环境 Ready</h1></div></html>\n');
+  const film = output ? resolve(output, 'hyperframes-check.mp4') : join(project, 'hyperframes-check.mp4');
+  const log = run('hyperframes', ['render', '-o', film, '--fps', '6'], { cwd: project });
+  captureMode = log.match(/(\w+) capture ·/)?.[1] ?? null;
   probeVideo(film, 320, 180);
 
   // apply_patch is Codex's own implementation, present whenever the Codex Harness is.
-  if (existsSync('/usr/local/bin/codex')) {
+  if (executable('/usr/local/bin/codex')) {
+    if (!executable('/usr/local/bin/apply_patch')) throw new Error('apply_patch unavailable');
     const patch = join(scratch, 'patch');
     await mkdir(patch);
     run('apply_patch', ['*** Begin Patch\n*** Add File: argument.txt\n+argument\n*** End Patch\n'], { cwd: patch });
@@ -74,4 +76,4 @@ registerRoot(() => h(Composition, { id: 'Check', component: Check, durationInFra
     if (await readFile(join(patch, 'argument.txt'), 'utf8') !== 'stdin\n') throw new Error('apply_patch verification failed');
   }
 } finally { await rm(scratch, { recursive: true, force: true }); }
-console.log(JSON.stringify({ ready: true, browser: chromium.executablePath(), remotion_browser: toolEnv.REMOTION_BROWSER_EXECUTABLE, apply_patch: existsSync('/usr/local/bin/apply_patch'), output: output ?? null }));
+console.log(JSON.stringify({ ready: true, browser: chromium.executablePath(), headless_shell: shell, headless_shell_version: shellVersion, hyperframes_capture: captureMode, apply_patch: executable('/usr/local/bin/apply_patch'), output: output ?? null }));
