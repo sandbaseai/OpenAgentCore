@@ -1,7 +1,7 @@
 ---
 title: "Environment 文件与 Artifact"
 source: contracts/agents-api/environment-files.md
-source_hash: 88b1e144db565dee13bd713caa1e14fb0c1b6baeae671e77d5f7af19f0051034
+source_hash: d9caa8adbeb46876b23d28f7dd156974a1f3b487478f6729261f9df73a25081a
 ---
 
 Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件；Core 扩展 `/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
@@ -64,14 +64,14 @@ Core 的读取方式取决于 Environment 的 Runtime 连接是否选择了[工�
 | 连接 | 可读文件 | ETag 与 `Last-Modified` | 读取期间文件变化 |
 | --- | --- | --- | --- |
 | 已选择扩展 | 至多 200 MiB，按 1 MiB 窗口读取 | ETag 由文件大小、修改时间、状态变更时间、设备和 inode 得出；`Last-Modified` 为修改时间。304 检查读取 1 字节。Runtime 报告状态变更时间时（Linux 和 macOS）ETag 为强 ETag。Windows Runtime 不报告该时间：ETag 为弱 ETag，保持大小并恢复修改时间的写入不改变它 | 每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃。保持弱 ETag 身份不变的写入不会被检测到 |
-| 未选择扩展 | 至多 1 MiB，在目录读取确认没有任一父级为符号链接后一次读取 | ETag 由内容的 SHA-256 得出；无 `Last-Modified`。304 检查读取内容 | 单次读取内不检测 |
+| 未选择扩展 | 至多 1 MiB，在目录读取确认没有任一父级为符号链接后一次读取。读取本身只检查最后一段，因此在两次 Runtime 读取之间被替换为指向工作区内其他目录的链接的父级会被跟随；Runtime 从不离开工作区 | ETag 由内容的 SHA-256 得出；无 `Last-Modified`。304 检查读取内容 | 单次读取内不检测 |
 
 两种 ETag 形式永不相等。
 
 | 状态 | type / code | 情形 |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | `path` 无效；`pending` 的 `openai_hosted` Environment，同列表 |
-| 404 | `not_found_error` | Environment 不存在或属于其他范围；文件不存在、为目录或其他非普通条目，或 `path` 任一级为符号链接。从不跟随链接 |
+| 404 | `not_found_error` | Environment 不存在或属于其他范围；文件不存在、为目录或其他非普通条目，或 `path` 任一级为符号链接。从不跟随链接，上文所述未选择扩展的连接上读取期间被替换的父级除外 |
 | 405 | `unsupported_operation` | `GET` 以外的方法 |
 | 413 | `request_too_large` | 文件大于 200 MiB |
 | 503 | `execution_unavailable` | `none` Environment、Runtime 不可达、权限错误、第一个窗口读取期间文件变化，或超时：每次 Runtime 读取 12 秒、Core gateway 17 秒、整个请求 120 秒。同一 Runtime 连接上已有内容读取在途时也返回此错误，并带 `Retry-After: 1`；内容读取从不排队 |
