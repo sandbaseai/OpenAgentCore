@@ -35,15 +35,20 @@ func (result *WorkspaceDirectoryResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func ValidWorkspaceReadRequest(request WorkspaceReadPayload) bool {
+// ValidWorkspaceReadRequest checks a request for a connection; ranged reports
+// whether that connection selected the workspace read range extension.
+func ValidWorkspaceReadRequest(request WorkspaceReadPayload, ranged bool) bool {
 	if (request.Handle == "") == (request.RunID == "") || request.EnvironmentID == "" {
 		return false
 	}
 	switch request.Operation {
 	case "":
+		if request.Offset != nil && (!ranged || *request.Offset < 0 || *request.Offset > WorkspaceReadMaxOffset) {
+			return false
+		}
 		return request.MaxBytes >= 1 && request.MaxBytes <= WorkspaceReadMaxBytes && request.MaxEntries == 0
 	case "directory":
-		return request.MaxBytes == 0 && request.MaxEntries >= 1 && request.MaxEntries <= WorkspaceDirectoryMaxEntries
+		return request.Offset == nil && request.MaxBytes == 0 && request.MaxEntries >= 1 && request.MaxEntries <= WorkspaceDirectoryMaxEntries
 	default:
 		return false
 	}

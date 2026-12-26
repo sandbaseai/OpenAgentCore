@@ -43,7 +43,7 @@ type suspendedRouter struct {
 func newSuspendedRouter(conn *transport.Conn, registry *agent.Registry) (*suspendedRouter, error) {
 	local := localworkspace.Current()
 	sender := &reconnectSender{conn: conn}
-	router, err := dispatch.New(dispatch.Config{Registry: registry, Sender: sender, Log: obslog.Bg(), LocalWorkspace: local})
+	router, err := dispatch.New(dispatch.Config{Registry: registry, Sender: sender, Log: obslog.Bg(), LocalWorkspace: local, WorkspaceReadRange: conn.WorkspaceReadRange()})
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +237,7 @@ func (s *suspendedRouter) resume(ctx context.Context, conn *transport.Conn, requ
 			return errors.Join(transport.ErrPermanent, errors.New("connect: expected authenticated suspension resume"))
 		}
 		s.sender.replace(conn)
+		s.router.SetWorkspaceReadRange(conn.WorkspaceReadRange())
 		if err := s.router.Resume(echoed, s.sender); err != nil {
 			return errors.Join(transport.ErrPermanent, err)
 		}

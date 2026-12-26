@@ -333,3 +333,108 @@ func (b *Binding) ReadWorkspaceFile(ctx context.Context, path string, limit int)
 	result.Data = raw
 	return result, nil
 }
+
+// ReadWorkspaceFileRange reads one window of a regular file for the workspace
+// read range extension. No path component may be a symbolic link; a link,
+// directory or other non-regular entry at any level reads as missing. The
+// identity comes from the opened descriptor, and a change between the stats
+// before and after the read rejects it instead of returning mixed bytes.
+func (b *Binding) ReadWorkspaceFileRange(ctx context.Context, path string, offset int64, limit int) (WorkspaceReadResult, error) {
+	result := WorkspaceReadResult{}
+	if b == nil || ctx.Err() != nil {
+		return result, ErrWorkspaceReadUnavailable
+	}
+	if path == "" || offset < 0 || offset > proto.WorkspaceReadMaxOffset || limit < 1 || limit > proto.WorkspaceReadMaxBytes {
+		return result, ErrWorkspaceReadInvalid
+	}
+	local, err := nativeAPIPath(path)
+	if err != nil {
+		return result, ErrWorkspaceReadInvalid
+	}
+	root, err := os.OpenRoot(b.workspace)
+	if err != nil {
+		return result, ErrWorkspaceReadUnavailable
+	}
+	defer root.Close()
+	if _, err = nativeRegularChain(root, path); err != nil {
+		return result, err
+	}
+	file, err := openNativePath(root, local)
+	if errors.Is(err, fs.ErrPermission) {
+		return result, fs.ErrPermission
+	}
+	if err != nil {
+		// The entry became a link, FIFO or other entry after the check.
+		return result, fs.ErrNotExist
+	}
+	defer file.Close()
+	before, err := nativeFileIdentity(file)
+	if err != nil {
+		return result, err
+	}
+	expected := min(max(before.SizeBytes-offset, 0), int64(limit))
+	data := make([]byte, expected)
+	if expected > 0 {
+		if _, err = io.ReadFull(nativeContextReader{ctx: ctx, reader: io.NewSectionReader(file, offset, expected)}, data); err != nil {
+			if ctx.Err() != nil {
+				return result, ErrWorkspaceReadUncertain
+			}
+			return result, ErrWorkspaceFileChanged
+		}
+	}
+	after, err := nativeFileIdentity(file)
+	if err != nil {
+		return result, err
+	}
+	if after != before {
+		return result, ErrWorkspaceFileChanged
+	}
+	// os.Root follows in-workspace links in parent components. Checking the
+	// chain again after the read proves that the opened file is still the one
+	// the link-free path names, so a parent swapped for a link reads as missing.
+	final, err := nativeRegularChain(root, path)
+	if err != nil {
+		return result, err
+	}
+	if opened, err := file.Stat(); err != nil || !os.SameFile(final, opened) {
+		return result, fs.ErrNotExist
+	}
+	return WorkspaceReadResult{Data: data, Truncated: offset+expected < before.SizeBytes, File: &before}, nil
+}
+
+// nativeRegularChain requires every parent component to be a directory and
+// the final component to be a regular file, all without following a link.
+func nativeRegularChain(root *os.Root, path string) (os.FileInfo, error) {
+	parts := strings.Split(path, "/")
+	partial := ""
+	var info os.FileInfo
+	for i, part := range parts {
+		partial = filepath.Join(partial, part)
+		var err error
+		info, err = root.Lstat(partial)
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			return nil, fs.ErrPermission
+		case err != nil:
+			return nil, fs.ErrNotExist
+		case i < len(parts)-1 && !info.IsDir(), i == len(parts)-1 && !info.Mode().IsRegular():
+			return nil, fs.ErrNotExist
+		}
+	}
+	return info, nil
+}
+
+func nativeFileIdentity(file *os.File) (proto.WorkspaceFileIdentity, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return proto.WorkspaceFileIdentity{}, ErrWorkspaceReadUncertain
+	}
+	if !info.Mode().IsRegular() {
+		return proto.WorkspaceFileIdentity{}, fs.ErrNotExist
+	}
+	device, inode, changed, err := nativeFileID(file, info)
+	if err != nil {
+		return proto.WorkspaceFileIdentity{}, ErrWorkspaceReadUncertain
+	}
+	return proto.WorkspaceFileIdentity{SizeBytes: info.Size(), ModifiedUnixNS: info.ModTime().UnixNano(), ChangedUnixNS: changed, Device: device, Inode: inode}, nil
+}

@@ -3,6 +3,7 @@ package runtimegateway
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
@@ -22,9 +23,28 @@ func (s *Session) ListWorkspaceDirectory(ctx context.Context, request proto.Work
 	return s.readWorkspace(ctx, request)
 }
 
+// WorkspaceReadRange reports whether this connection selected the workspace
+// read range extension. Without it, byte reads carry no offset or identity.
+func (s *Session) WorkspaceReadRange() bool { return s.workspaceReadRange }
+
+// BeginWorkspaceContent admits the connection's single file content read.
+// It never queues: false means another content read is in flight.
+func (s *Session) BeginWorkspaceContent() (func(), bool) {
+	s.workspaceReadMu.Lock()
+	defer s.workspaceReadMu.Unlock()
+	if s.workspaceContent {
+		return nil, false
+	}
+	s.workspaceContent = true
+	var once sync.Once
+	return func() {
+		once.Do(func() { s.workspaceReadMu.Lock(); s.workspaceContent = false; s.workspaceReadMu.Unlock() })
+	}, true
+}
+
 func (s *Session) readWorkspace(ctx context.Context, request proto.WorkspaceReadPayload) (proto.WorkspaceReadResultPayload, error) {
 	var result proto.WorkspaceReadResultPayload
-	if !proto.ValidWorkspaceReadRequest(request) {
+	if !proto.ValidWorkspaceReadRequest(request, s.workspaceReadRange) {
 		return result, errors.New("agentdaemon gateway: invalid workspace read")
 	}
 	id := uuid.NewString()
@@ -58,7 +78,7 @@ func (s *Session) readWorkspace(ctx context.Context, request proto.WorkspaceRead
 		if !ok {
 			return result, ErrSessionClosed
 		}
-		if reply.DecodePayload(&result) != nil || !validWorkspaceOperationResult(result, request) {
+		if reply.DecodePayload(&result) != nil || !validWorkspaceOperationResult(result, request, s.workspaceReadRange) {
 			return proto.WorkspaceReadResultPayload{}, errors.New("agentdaemon gateway: invalid workspace read response")
 		}
 		return result, nil
@@ -69,12 +89,37 @@ func (s *Session) readWorkspace(ctx context.Context, request proto.WorkspaceRead
 	}
 }
 
-func validWorkspaceOperationResult(result proto.WorkspaceReadResultPayload, request proto.WorkspaceReadPayload) bool {
+func validWorkspaceOperationResult(result proto.WorkspaceReadResultPayload, request proto.WorkspaceReadPayload, ranged bool) bool {
+	if request.Operation == "" && ranged {
+		return validRangedFileRead(result, request)
+	}
+	if result.File != nil {
+		return false
+	}
 	if request.Operation == "directory" && result.Outcome == "completed" {
 		return result.CloseAcknowledged && result.ErrorCode == "" && len(result.Data) == 0 && !result.Truncated && proto.ValidWorkspaceDirectory(result.Directory, request.MaxEntries)
 	}
 	// Only a directory request can report that its path names no directory.
 	if request.Operation == "directory" && result.Outcome == "rejected" && result.ErrorCode == proto.WorkspaceReadNotDirectory {
+		return result.Directory == nil && len(result.Data) == 0 && !result.Truncated && !result.CloseAcknowledged
+	}
+	return validWorkspaceReadResult(result, request.MaxBytes)
+}
+
+// validRangedFileRead accepts a completed window with its file identity, or a
+// base outcome without one. Only a ranged read can report a changed file.
+func validRangedFileRead(result proto.WorkspaceReadResultPayload, request proto.WorkspaceReadPayload) bool {
+	if result.Outcome == "completed" {
+		offset := int64(0)
+		if request.Offset != nil {
+			offset = *request.Offset
+		}
+		return result.CloseAcknowledged && result.ErrorCode == "" && result.Directory == nil && proto.ValidWorkspaceFileRead(result, offset, request.MaxBytes)
+	}
+	if result.File != nil {
+		return false
+	}
+	if result.Outcome == "rejected" && result.ErrorCode == proto.WorkspaceReadFileChanged {
 		return result.Directory == nil && len(result.Data) == 0 && !result.Truncated && !result.CloseAcknowledged
 	}
 	return validWorkspaceReadResult(result, request.MaxBytes)

@@ -50,6 +50,7 @@ type Router struct {
 	workspaceWrite      *workspaceUpload
 	workspaceExport     *workspaceExport
 	workspaceReads      map[string]struct{}
+	workspaceReadRange  bool
 	localWorkspace      *localworkspace.Binding
 }
 
@@ -86,6 +87,8 @@ type Config struct {
 	IdleTimeout        time.Duration
 	PreparationTimeout time.Duration
 	LocalWorkspace     *localworkspace.Binding
+	// WorkspaceReadRange is the current connection's workspace read range selection.
+	WorkspaceReadRange bool
 }
 
 const defaultIdleTimeout = time.Hour
@@ -124,6 +127,7 @@ func New(cfg Config) (*Router, error) {
 		preparationRequests: make(map[string]*preparationState),
 		preparationTimeout:  preparationTimeout,
 		localWorkspace:      cfg.LocalWorkspace,
+		workspaceReadRange:  cfg.WorkspaceReadRange,
 	}, nil
 }
 

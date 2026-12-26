@@ -49,6 +49,8 @@ type DialOptions struct {
 type Conn struct {
 	ws       *websocket.Conn
 	deviceID string
+	// workspaceReadRange is the immutable selection confirmed by the upgrade response.
+	workspaceReadRange bool
 
 	recvCh chan proto.Envelope
 	sendCh chan envelopeWithAck
@@ -93,6 +95,7 @@ func Dial(ctx context.Context, opts DialOptions) (*Conn, error) {
 	defer cancel()
 	headers := make(http.Header)
 	headers.Set("Authorization", "Bearer "+opts.Credential)
+	headers.Set(proto.WorkspaceReadHeader, proto.WorkspaceReadRangeV1)
 	wsConn, resp, err := dialer.DialContext(dialCtx, dialURL, headers)
 	if err != nil {
 		// 401/403/426 are operator-fixable and MUST NOT be retried —
@@ -114,16 +117,22 @@ func Dial(ctx context.Context, opts DialOptions) (*Conn, error) {
 		// The credential travels only in the request header, never in the error.
 		return nil, fmt.Errorf("transport.Dial: ws upgrade failed: %w", err)
 	}
+	workspaceReadRange, err := proto.NegotiateWorkspaceRead(resp.Header.Values(proto.WorkspaceReadHeader))
+	if err != nil {
+		_ = wsConn.Close()
+		return nil, fmt.Errorf("transport.Dial: invalid workspace read selection: %w", ErrPermanent)
+	}
 	// Bound a single inbound frame so a misbehaving server can't OOM
 	// us. Matches the gateway's 4 MiB outbound ceiling.
 	wsConn.SetReadLimit(4 * 1024 * 1024)
 
 	c := &Conn{
-		ws:       wsConn,
-		deviceID: opts.DeviceID,
-		recvCh:   make(chan proto.Envelope, 64),
-		sendCh:   make(chan envelopeWithAck, 64),
-		closed:   make(chan struct{}),
+		ws:                 wsConn,
+		deviceID:           opts.DeviceID,
+		workspaceReadRange: workspaceReadRange,
+		recvCh:             make(chan proto.Envelope, 64),
+		sendCh:             make(chan envelopeWithAck, 64),
+		closed:             make(chan struct{}),
 	}
 	go c.writeLoop()
 	go c.readLoop()
@@ -146,6 +155,10 @@ func (c *Conn) Err() error {
 }
 
 func (c *Conn) DeviceID() string { return c.deviceID }
+
+// WorkspaceReadRange reports whether this connection selected the workspace
+// read range extension. A nil Conn, which carries no frames, selected nothing.
+func (c *Conn) WorkspaceReadRange() bool { return c != nil && c.workspaceReadRange }
 
 // Send marshals env, queues it, and blocks until written (or ctx fires
 // / conn closes). Safe for concurrent callers — the write goroutine is

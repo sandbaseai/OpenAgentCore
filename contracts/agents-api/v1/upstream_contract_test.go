@@ -104,6 +104,25 @@ func TestPublicOperationsPreserveOfficialContract(t *testing.T) {
 		}
 		delete(published, path)
 	}
+	// These GET operations are Core extensions, never official operations.
+	// Keep this allowlist exact so another path or method requires review.
+	for _, path := range []string{
+		"/agents/environments/{environment_id}/files/content",
+	} {
+		item, ok := published[path].(map[string]any)
+		if !ok {
+			t.Errorf("missing Core extension %s", path)
+			continue
+		}
+		operation, ok := item["get"].(map[string]any)
+		if !ok || operation["x-agents-core-extension"] != true {
+			t.Errorf("GET %s must explicitly identify a Core extension", path)
+		}
+		if len(item) != 1 {
+			t.Errorf("unexpected methods on Core extension %s", path)
+		}
+		delete(published, path)
+	}
 	if count != 58 || len(published) != 0 {
 		t.Fatalf("expected pinned 58 operations, got %d, extra paths %v", count, published)
 	}

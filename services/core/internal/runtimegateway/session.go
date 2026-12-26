@@ -99,20 +99,24 @@ type Session struct {
 
 	// Subscribers keyed by runID. The read loop only sends on these
 	// channels; Unsubscribe is the only place that closes them.
-	subsMu            sync.Mutex
-	subs              map[string]*Subscription
-	preparationMu     sync.Mutex
-	preparations      map[string]*preparationSubscription
-	capabilitiesMu    sync.Mutex
-	capabilities      map[string]chan proto.Envelope
-	workspaceWriteMu  sync.Mutex
-	workspaceWrites   map[string]chan proto.Envelope
-	suspendMu         sync.Mutex
-	suspendReplies    map[string]chan proto.Envelope
-	workspaceReadMu   sync.Mutex
-	workspaceReads    map[string]chan proto.Envelope
-	workspaceExportMu sync.Mutex
-	workspaceExports  map[string]chan proto.Envelope
+	subsMu           sync.Mutex
+	subs             map[string]*Subscription
+	preparationMu    sync.Mutex
+	preparations     map[string]*preparationSubscription
+	capabilitiesMu   sync.Mutex
+	capabilities     map[string]chan proto.Envelope
+	workspaceWriteMu sync.Mutex
+	workspaceWrites  map[string]chan proto.Envelope
+	suspendMu        sync.Mutex
+	suspendReplies   map[string]chan proto.Envelope
+	workspaceReadMu  sync.Mutex
+	workspaceReads   map[string]chan proto.Envelope
+	// workspaceContent marks the one file content read this connection admits.
+	workspaceContent bool
+	// workspaceReadRange is the upgrade's immutable workspace read range selection.
+	workspaceReadRange bool
+	workspaceExportMu  sync.Mutex
+	workspaceExports   map[string]chan proto.Envelope
 
 	ackMu      sync.Mutex
 	ackWaiters map[string]chan proto.InteractionDecisionAckPayload

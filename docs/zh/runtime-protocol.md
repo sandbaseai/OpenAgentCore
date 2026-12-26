@@ -1,7 +1,7 @@
 ---
 title: "Core–Runtime 协议"
 source: docs/runtime-protocol.md
-source_hash: 986ab6e6ef3979a672f2e49f7c75346e7bfff327d9de1a6138e7f5c75b55d720
+source_hash: 399f4ce7143165f1a048e188318065c1756460c5d00b06528c573c5855c6c42a
 ---
 
 Core–Runtime 协议连接 Core 与 Runtime daemon，定义 daemon 连接上消息的含义和顺序。托管和自托管 Runtime 使用同一协议。
@@ -51,7 +51,7 @@ sequenceDiagram
 
 ## 版本 {#versioning}
 
-wire 版本为 [`proto.Version`](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/internal/agentdaemon/proto/version.go)，独立于 Runtime 构建版本。Core 仅接受精确匹配，包括 patch 部分。不匹配时，在任何 dispatch 前返回 HTTP 426 `incompatible_version`；daemon 将其视为永久错误并停止重连。应一起部署版本匹配的两端；payload 或其语义的任何变更都会改变 `proto.Version`。
+wire 版本为 [`proto.Version`](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/internal/agentdaemon/proto/version.go)，独立于 Runtime 构建版本。Core 仅接受精确匹配，包括 patch 部分。不匹配时，在任何 dispatch 前返回 HTTP 426 `incompatible_version`；daemon 将其视为永久错误并停止重连。应一起部署版本匹配的两端；payload 或其语义的任何变更都会改变 `proto.Version`。两端在 upgrade 中协商的可选扩展（例如 [工作区读取 range 扩展](#workspace-read-range-extension)）只为选择它的连接增加行为，并保持 `proto.Version` 不变。
 
 ## 能力声明 {#capability-declarations}
 
@@ -307,6 +307,12 @@ Core 在 Turn outcome 中将接受的值保存为 `engine_error_code` 和 `engin
 
 `workspace_read` 在同一已认证设备连接上，针对现有 preparation handle 或它已转移给的 Run，使用精确冻结的 Environment 身份；调用方不能提供 socket、凭据或 workspace root。`operation: directory` 列出一个 workspace 相对目录（空路径选择根目录），字节与条目限制互斥。结果携带有限数量的单路径组件 UTF-8 名称，并包含 entry kind、普通文件大小和明确截断信息；仅在目录访问与 handle 清理结算后返回。此层没有快照、递归或分页。字节读取与目录读取共享目标检查、关联、容量和保留的操作等待。被拒绝的结果携带 `invalid_request`、`resource_unavailable`、`read_capacity`、`not_found` 和 `permission_denied` 之一；路径不存在、是普通文件或符号链接的目录读取携带 `not_directory`。
 
+### 工作区读取 range 扩展 {#workspace-read-range-extension}
+
+本可选连接扩展 `workspace-read-range-v1` 保持 `proto.Version` 不变。支持它的 Runtime 在经过认证的 WebSocket upgrade 中发送且仅发送一个 `X-Oac-Workspace-Read: range-v1` header。Core 在 101 响应中返回同一 header 表示选择；两端在该物理连接内固定选择结果，在计划内重连中保留 dispatcher 的 Runtime 采用新连接的选择。缺少请求声明或响应选择时，明确使用基础字节读取。未知、空值或重复声明返回 HTTP 400；响应选择无效属于永久握手失败。重连时重新协商。
+
+在选择了该扩展的连接上，字节读取可带 `offset`（0 到 200 MiB），完成的字节读取带 `file`：已打开文件的 `size_bytes`、`modified_unix_ns`、`changed_unix_ns`、`device` 和 `inode`。`changed_unix_ns` 是状态变更时间（`st_ctim`），每次写入和时间戳更新都会推进它，且任何进程都无法将其改回；Linux 或 macOS Runtime 报告它，Windows Runtime 省略它，因为在 Windows 上有写权限的进程可以设置变更时间。Runtime 对路径的每一级做不跟随链接的 stat，因此任一级为符号链接、目录或其他非普通条目时都按 `not_found` 处理；它以不跟随链接的方式打开文件，从已打开的描述符取得身份，读取窗口后再次对描述符 stat。身份变化或窗口不足时以 `file_changed` 拒绝且不带字节。数据恰好是从 `offset` 起至 `max_bytes` 或文件末尾的字节，`truncated` 表示窗口之后仍有字节；offset 超过文件末尾时不返回字节但返回身份。Core 从不在未选择该扩展的连接上发送 `offset`，并拒绝该连接上的 `file` 或 `file_changed`。Core 只在选择了该扩展的连接上提供文件内容，因为基础字节读取只检查路径最后一段；未选择的连接仍可列表和执行其他操作。内容读取使用普通的 `workspace_read` 容量，从不占用导出槽；Core 每个连接同一时刻只接纳一个文件内容读取（[Environment Files 契约](../../contracts/agents-api/zh/environment-files.md#read-file-content)）。
+
 准入前，请求 payload 与 correlation ID 受限；过长 ID 不回显，过大的 trace metadata 不进入回复。原始 read result 受限于 transport frame 之内。这些是私有 transport 限制，不是公开 Files 参数。成功读取要求完整字节或明确截断，并确认原生 close。安全的原生拒绝不携带字节；中断或有歧义的读取保持未知，并停止该 owner 的后续读取。已 dispatch 的读取在 observer 取消以及资源转移或释放后仍保留有限时等待方，资源关闭阻止新准入。gateway 限制订阅，不在重连后重试或重放读取；重复的 pending operation ID 不能启动另一次读取。
 
 Core 在 Worker 的 Session 调度预约上运行空闲目录读取，活动执行时针对精确 Run。它在有限时 read 与 release 期间保留预约，仅在确认 close 后返回数据（不完整读取或不确定清理返回 unavailable，不包含数据），在交付结果前释放预约，并在完成或失败后撤销限定作用域的读取凭据。Runtime 保留不确定清理的所有权和容量。[Environment Files 契约](../../contracts/agents-api/zh/environment-files.md)负责公开授权、路径和分页。
@@ -335,6 +341,7 @@ Core 在 Worker 的 Session 调度预约上运行空闲目录读取，活动执�
 | 4 MiB | 单个入站 transport frame | frame 被拒绝。 |
 | 8 KiB、128 字节 | `workspace_read` 请求 payload 与 correlation ID，在准入前检查 | 请求被拒绝；过长 ID 不回显，过大的 trace metadata 不进入回复。 |
 | 1 MiB | `workspace_read` 的原始结果，位于 transport frame 内 | 结果明确截断。 |
+| 200 MiB | range 字节读取的 `offset` | 请求以 `invalid_request` 拒绝。 |
 | 1024 个名称，每个 255 字节 | 一次目录结果 | 结果明确截断。 |
 | 10 秒 | adapter 对活动输入的原生写入；写入完成后停止计时 | Runtime 确认 `outcome_unknown`，绝不自动重新交付该输入。 |
 | 30 秒 | Core 自交付起等待 `written` | 输入结果未知。 |

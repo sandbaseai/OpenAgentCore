@@ -19,6 +19,8 @@ type directoryReadRequest struct {
 	environment sessions.Environment
 	path        string
 	result      chan directoryReadResult
+	// content selects a file content read through the same Worker admission.
+	content *contentRead
 }
 
 func (r directoryReadRequest) reply(result directoryReadResult) { r.result <- result }
@@ -108,6 +110,30 @@ func (w *Worker) runDirectoryRead(owner context.Context, request directoryReadRe
 	}
 	peer, err := w.dispatcher.authorizedPeer(check, bound.ID)
 	if err != nil {
+		return
+	}
+	if request.content != nil {
+		// Only the workspace read range extension checks every path component
+		// within the read, so a connection without it serves no content.
+		if !peer.WorkspaceReadRange() {
+			result.err = ErrRuntimeCapabilityUnavailable
+			return
+		}
+		// The read streams to its caller but runs on this Worker: the caller
+		// leaving, the Worker stopping or its ownership ending each stop it.
+		operation, stop := context.WithCancel(request.ctx)
+		defer stop()
+		defer context.AfterFunc(owner, stop)()
+		target := proto.WorkspaceReadPayload{EnvironmentID: environment.ID, Path: request.path}
+		if !prepare {
+			target.RunID = run
+			result.err = request.content.read(operation, peer, target)
+			return
+		}
+		result.err = w.dispatcher.withPreparedWorkspace(operation, peer, session, environment, bound, func(ctx context.Context, handle string) error {
+			target.Handle = handle
+			return request.content.read(ctx, peer, target)
+		})
 		return
 	}
 	read := proto.WorkspaceReadPayload{EnvironmentID: environment.ID, Path: request.path, MaxEntries: proto.WorkspaceDirectoryMaxEntries}

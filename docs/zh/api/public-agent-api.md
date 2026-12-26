@@ -1,7 +1,7 @@
 ---
 title: "Agents API 指南"
 source: docs/api/public-agent-api.md
-source_hash: bc22d7ef93e4284b122c25f39b15acb53eec314005b5273f9c9456638e727c67
+source_hash: 7fb28bf63e325d765257e55260949bfe94a43db02dd14ccc9b30a89a50e84724
 ---
 
 Core 在 `/v1` 提供 OpenAI Agents API。本指南用官方 OpenAI SDK 和普通 HTTP 两种方式演示每项常见任务，并说明 Core 与 OpenAI 的差异。如果尚未启动过 Session，请先阅读[运行第一个 Session](../getting-started/quickstart.md)。
@@ -56,7 +56,7 @@ agents /agents
 | [Vaults](#vaults) | `/vaults` | MCP 服务器的只写凭据 |
 | Subagents | `/agents/sessions/{id}/subagents` | 只读的子任务；请参阅 [子 Agent](../../../contracts/agents-api/zh/subagents.md) |
 
-Core 的路由与固定版本 SDK 中的路由一致，完整列表见 [upstream-routes.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream-routes.json)。Core 不添加任何路由；其扩展内容位于 [`x_agents_core`](#core-extensions)。
+Core 的路由与固定版本 SDK 中的路由一致，完整列表见 [upstream-routes.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream-routes.json)。Core 唯一添加的路由是 [Environment 文件内容扩展](../../../contracts/agents-api/zh/environment-files.md#read-file-content)；其他扩展内容位于 [`x_agents_core`](#core-extensions)。
 
 ## 常见任务 {#common-tasks}
 
@@ -494,6 +494,7 @@ agents "/agents/environments/$ENV_ID/files" -d '{"type": "file_id", "file_id": "
 - `inline` 数据使用 base64，解码后最大为 5 MiB；`file_id` 最大为 50 MiB。
 - 系统会创建父目录。已有文件绝不会被覆盖（400）。
 - 列表显示单个目录中的普通文件，不会递归列出内容。列表使用 `page` 令牌分页，并返回 `next`。
+- Core 扩展 `GET /agents/environments/{id}/files/content?path=/workspace/...` 返回一个文件的字节，并带可用于 `If-None-Match` 的 `ETag`（[读取文件内容](../../../contracts/agents-api/zh/environment-files.md#read-file-content)）。SDK 没有对应方法；请使用 SDK 的原始 HTTP 客户端或 curl 调用。
 
 ### Artifacts {#artifacts}
 
