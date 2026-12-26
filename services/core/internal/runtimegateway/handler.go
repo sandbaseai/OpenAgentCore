@@ -115,7 +115,16 @@ func (h *Handler) WS(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, status, code, err.Error())
 		return
 	}
-	conn, err := h.upgrader.Upgrade(w, r, nil)
+	workspaceReadRange, err := proto.NegotiateWorkspaceRead(r.Header.Values(proto.WorkspaceReadHeader))
+	if err != nil {
+		writeAuthError(w, http.StatusBadRequest, "unsupported_workspace_read", "unsupported workspace read offer")
+		return
+	}
+	responseHeader := make(http.Header)
+	if workspaceReadRange {
+		responseHeader.Set(proto.WorkspaceReadHeader, proto.WorkspaceReadRangeV1)
+	}
+	conn, err := h.upgrader.Upgrade(w, r, responseHeader)
 	if err != nil {
 		// Upgrader has already written a response.
 		h.cfg.Log("agentdaemon gateway: ws upgrade: %v", err)
@@ -130,6 +139,7 @@ func (h *Handler) WS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sess := NewSession(conn, auth.DeviceID, version, h.cfg.Registry, h.cfg.Log)
+	sess.workspaceReadRange = workspaceReadRange
 	sess.heartbeat = h.cfg.Heartbeat
 	sess.archivedCancellations = h.cfg.ArchivedCancellations
 	sess.credentialHash = runtimedevice.HashCredential(token)

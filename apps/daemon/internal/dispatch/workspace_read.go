@@ -19,8 +19,11 @@ func (r *Router) handleWorkspaceRead(ctx context.Context, env proto.Envelope) er
 		return errors.New("dispatch: invalid workspace read ID")
 	}
 	var request proto.WorkspaceReadPayload
+	r.mu.Lock()
+	ranged := r.workspaceReadRange
+	r.mu.Unlock()
 	if len(env.Payload) > proto.WorkspaceReadMaxRequestBytes || env.DecodePayload(&request) != nil || strings.TrimSpace(env.ID) == "" ||
-		!proto.ValidWorkspaceReadRequest(request) {
+		!proto.ValidWorkspaceReadRequest(request, ranged) {
 		return r.sendWorkspaceRead(ctx, env, rejectedWorkspaceRead("invalid_request"))
 	}
 	r.mu.Lock()
@@ -54,7 +57,7 @@ func (r *Router) handleWorkspaceRead(ctx context.Context, env proto.Envelope) er
 		// Observer loss does not discard an admitted native wait or replay it.
 		operation, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 		defer cancel()
-		result := executeWorkspaceRead(operation, binding, request)
+		result := executeWorkspaceRead(operation, binding, request, ranged)
 		_ = r.sendWorkspaceRead(context.WithoutCancel(ctx), env, result)
 	}()
 	return nil
@@ -77,7 +80,15 @@ func (r *Router) workspaceReadAdmissionLocked(request proto.WorkspaceReadPayload
 	return ""
 }
 
-func executeWorkspaceRead(ctx context.Context, binding *localworkspace.Binding, request proto.WorkspaceReadPayload) proto.WorkspaceReadResultPayload {
+// SetWorkspaceReadRange records the selection of the connection that now
+// carries this Router's frames; a retained Router can move to a new socket.
+func (r *Router) SetWorkspaceReadRange(ranged bool) {
+	r.mu.Lock()
+	r.workspaceReadRange = ranged
+	r.mu.Unlock()
+}
+
+func executeWorkspaceRead(ctx context.Context, binding *localworkspace.Binding, request proto.WorkspaceReadPayload, ranged bool) proto.WorkspaceReadResultPayload {
 	if request.Operation == "directory" {
 		read, err := binding.ListWorkspaceDirectory(ctx, request.Path, request.MaxEntries)
 		if err != nil {
@@ -85,8 +96,23 @@ func executeWorkspaceRead(ctx context.Context, binding *localworkspace.Binding, 
 		}
 		return proto.WorkspaceReadResultPayload{Outcome: "completed", Directory: read, CloseAcknowledged: true}
 	}
-	read, err := binding.ReadWorkspaceFile(ctx, request.Path, request.MaxBytes)
-	return workspaceReadResult(read, err, request.MaxBytes)
+	if !ranged {
+		read, err := binding.ReadWorkspaceFile(ctx, request.Path, request.MaxBytes)
+		return workspaceReadResult(read, err, request.MaxBytes)
+	}
+	offset := int64(0)
+	if request.Offset != nil {
+		offset = *request.Offset
+	}
+	read, err := binding.ReadWorkspaceFileRange(ctx, request.Path, offset, request.MaxBytes)
+	result := workspaceReadResult(read, err, request.MaxBytes)
+	if result.Outcome == "completed" {
+		result.File = read.File
+		if !proto.ValidWorkspaceFileRead(result, offset, request.MaxBytes) {
+			return proto.WorkspaceReadResultPayload{Outcome: "unknown", ErrorCode: "read_unconfirmed"}
+		}
+	}
+	return result
 }
 
 func rejectedWorkspaceRead(code string) proto.WorkspaceReadResultPayload {
@@ -105,6 +131,7 @@ func workspaceReadResult(read localworkspace.WorkspaceReadResult, err error, lim
 		{localworkspace.ErrWorkspaceReadBusy, "read_capacity"},
 		{localworkspace.ErrWorkspaceReadInvalid, "invalid_request"},
 		{localworkspace.ErrWorkspaceNotDirectory, proto.WorkspaceReadNotDirectory},
+		{localworkspace.ErrWorkspaceFileChanged, proto.WorkspaceReadFileChanged},
 		{fs.ErrNotExist, "not_found"},
 		{fs.ErrPermission, "permission_denied"},
 	} {
