@@ -25,7 +25,15 @@ func contentWorker(t *testing.T, ranged bool) (*dispatchHarness, *execution.Work
 	if !ranged {
 		return directoryWorker(t)
 	}
-	return directoryWorkerBeforeStart(t, func(h *dispatchHarness, _ sessions.Environment) *execution.Worker {
+	h, w, environment, _ := rangedContentWorker(t)
+	return h, w, environment
+}
+
+// rangedContentWorker is contentWorker on a selecting connection that also
+// returns the Worker's stop function.
+func rangedContentWorker(t *testing.T) (*dispatchHarness, *execution.Worker, sessions.Environment, func() <-chan struct{}) {
+	t.Helper()
+	return stoppableDirectoryWorker(t, func(h *dispatchHarness, _ sessions.Environment) *execution.Worker {
 		u, _ := url.Parse("ws" + strings.TrimPrefix(h.url, "http") + "/api/v1/agent-daemon/ws")
 		u.RawQuery = url.Values{"device_id": {h.device.ID}, "version": {proto.Version}}.Encode()
 		conn, response, err := websocket.DefaultDialer.Dial(u.String(), http.Header{"Authorization": {"Bearer " + h.credential}, proto.WorkspaceReadHeader: {proto.WorkspaceReadRangeV1}})
@@ -179,6 +187,25 @@ func TestEnvironmentFileContentAbortsWhenIdentityChanges(t *testing.T) {
 	got := awaitContentResult(t, result)
 	if !errors.Is(got.err, execution.ErrEnvironmentFileChanged) || got.opens != 1 || int64(got.body.Len()) >= file.SizeBytes {
 		t.Fatal("replacement between windows", got.err, got.body.Len())
+	}
+}
+
+// A Worker that stops while a content read waits on the Runtime ends the read
+// at once instead of holding Run until the read's own timeout.
+func TestEnvironmentFileContentStopsWithTheWorker(t *testing.T) {
+	h, w, environment, stop := rangedContentWorker(t)
+	result := startContentRead(t.Context(), w, environment, "outputs/a.bin", "")
+	request := preparedContent(t, h)
+	nextWorkspaceRead(t, h)
+	exited := stop()
+	releaseContent(t, h, request)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run waited for the in-flight content read")
+	}
+	if got := awaitContentResult(t, result); !errors.Is(got.err, execution.ErrExecutionUnavailable) || got.opens != 0 {
+		t.Fatal("content read outlived its Worker", got.err, got.opens)
 	}
 }
 
