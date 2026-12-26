@@ -56,7 +56,7 @@ On a shared host, `-H @<(printf 'Authorization: Bearer %s\n' "$OPENAI_API_KEY")`
 | [Vaults](#vaults) | `/vaults` | Write-only credentials for MCP servers |
 | Subagents | `/agents/sessions/{id}/subagents` | Read-only child work; see [Subagents](../../contracts/agents-api/subagents.md) |
 
-Core preserves the pinned SDK routes listed in [upstream-routes.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream-routes.json). Configuration additions live in [`x_agents_core`](#core-extensions). The Project-key [input receipt extension](../../contracts/agents-api/sessions-events.md#input-receipts) identifies the exact user Items admitted by a batch without changing the official events response.
+Core preserves the pinned SDK routes listed in [upstream-routes.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream-routes.json). Configuration additions live in [`x_agents_core`](#core-extensions). The Project-key [input receipt extension](../../contracts/agents-api/sessions-events.md#input-receipts) identifies the exact user Items admitted by a batch without changing the official events response. The [Environment file content extension](../../contracts/agents-api/environment-files.md#read-file-content) reads one live workspace file.
 
 ## Common tasks
 
@@ -495,6 +495,7 @@ agents "/agents/environments/$ENV_ID/files" -d '{"type": "file_id", "file_id": "
 - `inline` data is base64, up to 5 MiB decoded; `file_id` up to 50 MiB.
 - Parent directories are created. An existing file is never overwritten (400).
 - The list shows regular files in one directory, not recursively. It pages with a `page` token and returns `next`.
+- The Core extension `GET /agents/environments/{id}/files/content?path=/workspace/...` returns one file's bytes with an `ETag` for `If-None-Match` ([read file content](../../contracts/agents-api/environment-files.md#read-file-content)). The SDK has no method for it; call it with the SDK's raw HTTP client or curl.
 
 ### Artifacts
 

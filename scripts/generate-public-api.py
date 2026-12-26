@@ -365,15 +365,23 @@ def public_document(source, extensions, owners, beta_header, extension_paths=Non
                 continue
             operation['x-agents-core-extension'] = True
             operation.pop('security', None)
-            operation.pop('produces', None)
+            produces = operation.pop('produces', None) or ['application/json']
             operation.pop('consumes', None)
             for parameter in operation.get('parameters', []):
                 if 'schema' not in parameter:
                     parameter['schema'] = {k: parameter.pop(k) for k in ('type', 'format', 'maxLength', 'minLength', 'enum', 'items') if k in parameter}
             operation['parameters'] = operation.get('parameters', []) + [{'name': 'OpenAI-Beta', 'in': 'header', 'required': True, 'schema': {'type': 'string', 'const': beta_header}}]
-            for response in operation.get('responses', {}).values():
+            for status, response in operation.get('responses', {}).items():
+                # A Swagger file response is an OpenAPI binary string; errors stay JSON.
                 if 'schema' in response:
-                    response['content'] = {'application/json': {'schema': response.pop('schema')}}
+                    schema = response.pop('schema')
+                    media = produces[0] if status.startswith('2') else 'application/json'
+                    if schema == {'type': 'file'}:
+                        schema = {'type': 'string', 'format': 'binary'}
+                    response['content'] = {media: {'schema': schema}}
+                for header in response.get('headers', {}).values():
+                    if 'schema' not in header:
+                        header['schema'] = {k: header.pop(k) for k in ('type', 'format') if k in header}
         doc['paths'][path] = projected
     doc['components']['schemas'].update({k: convert(v) for k, v in extensions.items()})
     for name, extension in owners.items():

@@ -5,11 +5,14 @@ import (
 	"fmt"
 
 	"github.com/MiniMax-AI/OpenAgentCore/apps/daemon/internal/agent"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 )
 
 type WorkspaceReadResult struct {
 	Data      []byte
 	Truncated bool
+	// File is the opened file's identity; only a ranged read reports it.
+	File *proto.WorkspaceFileIdentity
 }
 
 type WorkspaceWriteResult struct {
@@ -24,6 +27,9 @@ var (
 	// ErrWorkspaceNotDirectory reports that a directory request's own path is
 	// missing, a regular file or a symbolic link; the link was not followed.
 	ErrWorkspaceNotDirectory = errors.New("workspace path is not a directory")
+	// ErrWorkspaceFileChanged reports a ranged read whose file identity or
+	// length changed while it was read.
+	ErrWorkspaceFileChanged = errors.New("workspace file changed during read")
 )
 
 var (

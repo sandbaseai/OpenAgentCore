@@ -51,6 +51,8 @@ type DialOptions struct {
 type Conn struct {
 	ws       *websocket.Conn
 	deviceID string
+	// workspaceReadRange is the immutable selection confirmed by the upgrade response.
+	workspaceReadRange bool
 
 	recvCh       chan ReceivedEnvelope
 	connectionID string
@@ -112,6 +114,7 @@ func dial(ctx context.Context, opts DialOptions, probeInterval, idleTimeout time
 	headers := make(http.Header)
 	headers.Set("Authorization", "Bearer "+opts.Credential)
 	headers.Set(proto.ExecutionFlowHeader, proto.ExecutionFlowCreditV1)
+	headers.Set(proto.WorkspaceReadHeader, proto.WorkspaceReadRangeV1)
 	wsConn, resp, err := dialer.DialContext(dialCtx, dialURL, headers)
 	if err != nil {
 		// 401/403/426 are operator-fixable and MUST NOT be retried —
@@ -138,18 +141,24 @@ func dial(ctx context.Context, opts DialOptions, probeInterval, idleTimeout time
 		_ = wsConn.Close()
 		return nil, fmt.Errorf("transport.Dial: invalid execution flow selection: %w", ErrPermanent)
 	}
+	workspaceReadRange, err := proto.NegotiateWorkspaceRead(resp.Header.Values(proto.WorkspaceReadHeader))
+	if err != nil {
+		_ = wsConn.Close()
+		return nil, fmt.Errorf("transport.Dial: invalid workspace read selection: %w", ErrPermanent)
+	}
 	// Bound a single inbound frame so a misbehaving server can't OOM
 	// us. Matches the gateway's 4 MiB outbound ceiling.
 	wsConn.SetReadLimit(proto.MaxFrameBytes)
 
 	c := &Conn{
-		eventCredit:  eventCredit,
-		ws:           wsConn,
-		deviceID:     opts.DeviceID,
-		recvCh:       make(chan ReceivedEnvelope, 64),
-		connectionID: uuid.NewString(),
-		sendCh:       make(chan envelopeWithAck, 64),
-		closed:       make(chan struct{}),
+		eventCredit:        eventCredit,
+		ws:                 wsConn,
+		workspaceReadRange: workspaceReadRange,
+		deviceID:           opts.DeviceID,
+		recvCh:             make(chan ReceivedEnvelope, 64),
+		connectionID:       uuid.NewString(),
+		sendCh:             make(chan envelopeWithAck, 64),
+		closed:             make(chan struct{}),
 	}
 	c.probeInterval = probeInterval
 	c.configureLiveness(idleTimeout)
@@ -174,6 +183,10 @@ func (c *Conn) Err() error {
 }
 
 func (c *Conn) DeviceID() string { return c.deviceID }
+
+// WorkspaceReadRange reports whether this connection selected the workspace
+// read range extension. A nil Conn, which carries no frames, selected nothing.
+func (c *Conn) WorkspaceReadRange() bool { return c != nil && c.workspaceReadRange }
 
 // Send marshals env, queues it, and blocks until written (or ctx fires
 // / conn closes). Safe for concurrent callers — the write goroutine is

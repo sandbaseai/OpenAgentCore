@@ -2,7 +2,7 @@
 title: "Environment files and Artifacts"
 ---
 
-A Session's workspace holds live files that the agent and its tools change. `/agents/environments/{environment_id}/files` lists one workspace directory and creates files in it. When a Turn completes, Core copies the files under the workspace's `outputs/` directory into immutable Artifacts, read through `/agents/sessions/{session_id}/artifacts`. Artifacts outlive the Environment; workspace files do not.
+A Session's workspace holds live files that the agent and its tools change. `/agents/environments/{environment_id}/files` lists one workspace directory and creates files in it, and the Core extension `/agents/environments/{environment_id}/files/content` reads one file. When a Turn completes, Core copies the files under the workspace's `outputs/` directory into immutable Artifacts, read through `/agents/sessions/{session_id}/artifacts`. Artifacts outlive the Environment; workspace files do not.
 
 The routes follow the SDK pinned in [upstream.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream.json): the [Environment files resource](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/resources/beta/agents/environments/files.py), its [list parameters](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/file_list_params.py), [EnvironmentFile](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/environment_file.py) and [TokenPage](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/pagination.py). They need the `OpenAI-Beta: agents=v1` header.
 
@@ -11,10 +11,10 @@ The routes follow the SDK pinned in [upstream.json](https://github.com/MiniMax-A
 - Environment files work on `openai_hosted` and `self_hosted` Environments. A `none` Environment returns 503 `execution_unavailable`.
 - Public paths start at `/workspace`, which stands for the Environment's workspace directory wherever it is on the machine.
 - The Environment is looked up in the caller's Project first; a missing or foreign ID returns 404.
-- On a standalone Environment that no Session is attached to, both operations return 409 `conflict_error`, "Attach a session to this environment before using its files."
-- On an `openai_hosted` Environment that is still `pending`, both operations return 400 `the hosted environment is still provisioning; wait until it is connected before accessing files`. An Environment whose initial input expired before it had a sandbox stays `pending` until [new input arrives](./sandbox-deployment.md#generation-ownership-and-rollout). This check runs after request validation and before any source File lookup. Any other state proceeds, and an unreachable Runtime returns 503.
+- On a standalone Environment that no Session is attached to, every operation returns 409 `conflict_error`, "Attach a session to this environment before using its files."
+- On an `openai_hosted` Environment that is still `pending`, every operation returns 400 `the hosted environment is still provisioning; wait until it is connected before accessing files`. An Environment whose initial input expired before it had a sandbox stays `pending` until [new input arrives](./sandbox-deployment.md#generation-ownership-and-rollout). This check runs after request validation and before any source File lookup. Any other state proceeds, and an unreachable Runtime returns 503.
 - File operations wait within their request deadline for Environment initialization to complete; `connected` alone does not imply readiness, and failed initialization or exhausted execution capacity still returns 503.
-- Listing and writing never start a Turn or send input to the model.
+- Listing, reading and writing never start a Turn or send input to the model.
 
 ## List files
 
@@ -44,6 +44,32 @@ Query errors, all with type and code `invalid_request_error` and a null `param` 
 | A repeated `path`, `limit`, `order` or `page` | The shared duplicate-field error ([list rules](./wire-semantics.md)) |
 
 Unknown query keys are ignored. An explicit empty value is invalid for every key. Malformed query encoding, such as `%GG` or a `;` separator, returns 400 `invalid_request`.
+
+## Read file content {#read-file-content}
+
+`GET /agents/environments/{environment_id}/files/content?path=/workspace/...` is an OpenAgentCore extension; the pinned SDK has no operation to read a workspace file. It returns the complete bytes of one regular file while the Environment is connected, including during a running Turn, and needs no Artifact capture.
+
+| Request | Rule |
+| --- | --- |
+| `path` | Required, exactly once. The same rules and messages as the `path` of [Create a file](#create-a-file): absolute, below `/workspace` and not the root itself, at most 4,096 bytes of UTF-8, no empty, `.` or `..` component, no backslash, NUL, CR or LF. A missing `path` returns 400 `Missing required parameter: 'path'.` with `param: "path"`; a repeated one returns the shared duplicate-field error |
+| `If-None-Match` | Optional. An ETag from an earlier response, sent unchanged |
+| Other | Unknown query keys are ignored. `Range` is not supported; `HEAD` and other methods return 405 |
+
+A 200 response has `Content-Type: application/octet-stream`, `Content-Length`, `ETag`, `Content-Disposition: attachment` with the final path component, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The ETag is an opaque validator of at most 64 printable characters inside its quotes, either strong or weak (`W/` prefix); callers compare it and never parse it. It stays the same while the file is unchanged. A strong ETag changes whenever the file's bytes change, including through truncation or replacement. When `If-None-Match` equals the current ETag the response is 304 with no body, `ETag` and `Cache-Control: no-store`.
+
+The read needs an Environment whose Runtime connection selected the [workspace read range extension](../../docs/runtime-protocol.md#workspace-read-range-extension); any other connection returns 503 `runtime_capability_unavailable` before Core reads anything. Core reads up to 200 MiB in 1 MiB windows. The ETag comes from the file's size, modification time, status change time, device and inode, and `Last-Modified` is the modification time. A 304 check reads one byte. The ETag is strong when the Runtime reports a status change time (Linux and macOS). A Windows Runtime reports none: the ETag is weak, and a write that keeps the size and restores the modification time keeps it. Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it. A write that keeps the identity of a weak ETag is not detected.
+
+| Status | Type / code | Case |
+| --- | --- | --- |
+| 400 | `invalid_request_error` | Invalid `path`; a pending `openai_hosted` Environment, as for listing |
+| 404 | `not_found_error` | A missing or foreign Environment; a missing file, a directory or another non-regular entry, or a symbolic link at any level of `path`. Links are never followed |
+| 409 | `conflict_error` | An Environment that no Session is attached to, as for listing |
+| 405 | `unsupported_operation` | Any method other than `GET` |
+| 413 | `request_too_large` | A file larger than 200 MiB |
+| 503 | `execution_unavailable` | A `none` Environment, an unreachable Runtime, a permission error, a file that changed while the first window was read, or a timeout: 12 seconds per Runtime read, 17 seconds in Core's gateway, 120 seconds for the whole request. Another content read already in flight on the same Runtime connection also returns this, with `Retry-After: 1`; content reads never queue |
+| 503 | `runtime_capability_unavailable` | A Runtime connection without the workspace read range extension |
+
+A content read uses the Runtime's ordinary read capacity and never the output export slot, so it does not delay Artifact capture. A read during a running Turn targets that Turn; when the Turn ends mid-read, later windows fail and the body is short. An idle read uses the read-only preparation and holds the Session's scheduling reservation for the read, as listing does.
 
 ## Create a file
 

@@ -22,6 +22,8 @@ import (
 var nonAdministrationCodes = []string{
 	// Session creation and input admission on /v1.
 	"environment_input_cancelled", "environment_input_expired", "model_provider_required", "sandbox_nodes_preparing", "turn_conflict",
+	// Environment file content reads on /v1.
+	"runtime_capability_unavailable",
 	// Machine routes for nodes and native installers.
 	"installation_authorization_invalid", "installation_unavailable", "invalid_node_credential", "sandbox_node_address_mismatch", "sandbox_node_host_unmeasured",
 }

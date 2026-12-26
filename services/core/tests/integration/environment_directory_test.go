@@ -25,6 +25,14 @@ func directoryWorker(t *testing.T) (*dispatchHarness, *execution.Worker, session
 
 func directoryWorkerBeforeStart(t *testing.T, before func(*dispatchHarness, sessions.Environment) *execution.Worker) (*dispatchHarness, *execution.Worker, sessions.Environment) {
 	t.Helper()
+	h, w, environment, _ := stoppableDirectoryWorker(t, before)
+	return h, w, environment
+}
+
+// stoppableDirectoryWorker also returns stop, which cancels the Worker's Run
+// and returns a channel closed when Run has returned.
+func stoppableDirectoryWorker(t *testing.T, before func(*dispatchHarness, sessions.Environment) *execution.Worker) (*dispatchHarness, *execution.Worker, sessions.Environment, func() <-chan struct{}) {
+	t.Helper()
 	h := newDispatchHarnessForSession(t, []byte(`{"agent":{"model":"unavailable-model"},"environment":{"type":"self_hosted","workspace_directory":"/workspace"}}`), true)
 	environment, err := sessionAdapter(h.s).GetSessionEnvironment(t.Context(), h.tenant, h.session.ID)
 	if err != nil {
@@ -46,8 +54,8 @@ func directoryWorkerBeforeStart(t *testing.T, before func(*dispatchHarness, sess
 		w = startWorker(t, t.Context(), h.s, h.d)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = w.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -56,7 +64,7 @@ func directoryWorkerBeforeStart(t *testing.T, before func(*dispatchHarness, sess
 			t.Error("reader worker did not stop")
 		}
 	})
-	return h, w, environment
+	return h, w, environment, func() <-chan struct{} { cancel(); return done }
 }
 
 func startDirectoryRead(ctx context.Context, w *execution.Worker, environment sessions.Environment) <-chan directoryResult {
