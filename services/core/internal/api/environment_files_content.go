@@ -20,7 +20,7 @@ import (
 var errEnvironmentFileContentPath = &fieldError{param: "path", message: "Missing required parameter: 'path'."}
 
 // @Summary Read an Environment file
-// @Description OpenAgentCore extension. Project key only. Returns the complete bytes of one regular file in a connected Environment's live workspace. A symbolic link at any level, a directory and a missing file are not found. The ETag is an opaque strong or weak validator; If-None-Match with the current value returns 304. A file above 1 MiB on a Runtime connection without the workspace read range extension returns runtime_capability_unavailable. Another content read in flight on the same Runtime connection returns execution_unavailable with Retry-After. A body shorter than Content-Length means the file changed during the read and must be discarded.
+// @Description OpenAgentCore extension. Project key only. Returns the complete bytes of one regular file in a connected Environment's live workspace. A symbolic link at any level, a directory and a missing file are not found. The ETag is an opaque strong or weak validator; If-None-Match with the current value returns 304. A Runtime connection without the workspace read range extension returns runtime_capability_unavailable. Another content read in flight on the same Runtime connection returns execution_unavailable with Retry-After. A body shorter than Content-Length means the file changed during the read and must be discarded.
 // @Tags Environments
 // @Produce octet-stream
 // @Security ProjectKey
@@ -79,9 +79,7 @@ func (h *Handler) environmentFileContent(w http.ResponseWriter, r *http.Request)
 		header := w.Header()
 		header.Set("ETag", file.ETag)
 		header.Set("Cache-Control", "no-store")
-		if file.ModifiedAt != nil {
-			header.Set("Last-Modified", file.ModifiedAt.Format(http.TimeFormat))
-		}
+		header.Set("Last-Modified", file.ModifiedAt.Format(http.TimeFormat))
 		started = true
 		if file.NotModified {
 			w.WriteHeader(http.StatusNotModified)
@@ -109,7 +107,7 @@ func (h *Handler) environmentFileContent(w http.ResponseWriter, r *http.Request)
 	case errors.Is(err, execution.ErrEnvironmentFileTooLarge):
 		writeContentTooLarge(w)
 	case errors.Is(err, execution.ErrRuntimeCapabilityUnavailable):
-		writeError(w, http.StatusServiceUnavailable, "runtime_capability_unavailable", "This Runtime connection reads files up to 1 MiB; reconnect it with a Runtime that supports ranged workspace reads.")
+		writeError(w, http.StatusServiceUnavailable, "runtime_capability_unavailable", "This Runtime connection cannot read file content; reconnect it with a Runtime that supports ranged workspace reads.")
 	case errors.Is(err, execution.ErrEnvironmentFileBusy):
 		w.Header().Set("Retry-After", "1")
 		writeSessionsError(w, r, execution.ErrExecutionUnavailable)
