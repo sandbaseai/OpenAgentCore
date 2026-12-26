@@ -19,6 +19,8 @@ type directoryReadRequest struct {
 	environment sessions.Environment
 	path        string
 	result      chan directoryReadResult
+	// content selects a file content read through the same Worker admission.
+	content *contentRead
 }
 
 func (r directoryReadRequest) reply(result directoryReadResult) { r.result <- result }
@@ -108,6 +110,19 @@ func (w *Worker) runDirectoryRead(owner context.Context, request directoryReadRe
 	}
 	peer, err := w.dispatcher.authorizedPeer(check, bound.ID)
 	if err != nil {
+		return
+	}
+	if request.content != nil {
+		target := proto.WorkspaceReadPayload{EnvironmentID: environment.ID, Path: request.path}
+		if !prepare {
+			target.RunID = run
+			result.err = request.content.read(request.ctx, peer, target)
+			return
+		}
+		result.err = w.dispatcher.withPreparedWorkspace(request.ctx, peer, session, environment, bound, func(ctx context.Context, handle string) error {
+			target.Handle = handle
+			return request.content.read(ctx, peer, target)
+		})
 		return
 	}
 	read := proto.WorkspaceReadPayload{EnvironmentID: environment.ID, Path: request.path, MaxEntries: proto.WorkspaceDirectoryMaxEntries}

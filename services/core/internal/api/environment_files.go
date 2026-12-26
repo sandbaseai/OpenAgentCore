@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"path"
 	"slices"
@@ -21,6 +22,7 @@ import (
 type EnvironmentWorkspaces interface {
 	ReadEnvironmentDirectory(context.Context, sessions.Environment, string) (proto.WorkspaceDirectoryResult, error)
 	WriteEnvironmentFile(context.Context, sessions.Environment, string, []byte) (int64, error)
+	ReadEnvironmentFile(context.Context, sessions.Environment, string, string, func(execution.EnvironmentFile) (io.Writer, error)) error
 }
 
 func (h *Handler) listEnvironmentFiles(w http.ResponseWriter, r *http.Request) {

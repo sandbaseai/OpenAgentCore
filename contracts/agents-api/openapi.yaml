@@ -6329,6 +6329,191 @@
           "name": "Delete a vault credential"
         }
       }
+    },
+    "/agents/environments/{environment_id}/files/content": {
+      "get": {
+        "description": "OpenAgentCore extension. Project key only. Returns the complete bytes of one regular file in a connected Environment's live workspace. A symbolic link at any level, a directory and a missing file are not found. The ETag is an opaque strong validator; If-None-Match with the current value returns 304. A file above 1 MiB on a Runtime connection without the workspace read range extension returns runtime_capability_unavailable. Another content read in flight on the same Runtime connection returns execution_unavailable with Retry-After. A body shorter than Content-Length means the file changed during the read and must be discarded.",
+        "parameters": [
+          {
+            "description": "Environment ID",
+            "in": "path",
+            "name": "environment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Absolute canonical path inside /workspace",
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A strong ETag returned earlier",
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenAI-Beta",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "agents=v1"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File bytes",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment with the final path component",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Opaque strong validator of the file version",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Last-Modified": {
+                "description": "File modification time, present only when the Runtime reports file identity",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The file still has the ETag in If-None-Match",
+            "headers": {
+              "ETag": {
+                "description": "Opaque strong validator of the file version",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Last-Modified": {
+                "description": "File modification time, present only when the Runtime reports file identity",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Method Not Allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "execution_unavailable, with Retry-After when another content read is in flight, or runtime_capability_unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying a content read rejected as busy",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Read an Environment file",
+        "tags": [
+          "Environments"
+        ],
+        "x-agents-core-extension": true
+      }
     }
   },
   "webhooks": {

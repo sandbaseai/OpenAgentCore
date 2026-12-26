@@ -16,6 +16,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/coremetrics"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/deployment"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/environmenttemplates"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/execution"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/files"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/identity"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/modelconfiguration"
@@ -379,6 +380,14 @@ type fakeEnvironmentWorkspaces struct {
 	t                        testing.TB
 	readEnvironmentDirectory func(context.Context, sessions.Environment, string) (proto.WorkspaceDirectoryResult, error)
 	writeEnvironmentFile     func(context.Context, sessions.Environment, string, []byte) (int64, error)
+	readEnvironmentFile      func(context.Context, sessions.Environment, string, string, func(execution.EnvironmentFile) (io.Writer, error)) error
+}
+
+func (f *fakeEnvironmentWorkspaces) ReadEnvironmentFile(a0 context.Context, a1 sessions.Environment, a2 string, a3 string, a4 func(execution.EnvironmentFile) (io.Writer, error)) error {
+	if f.readEnvironmentFile == nil {
+		unexpectedCall(f.t, "ReadEnvironmentFile")
+	}
+	return f.readEnvironmentFile(a0, a1, a2, a3, a4)
 }
 
 func (f *fakeEnvironmentWorkspaces) ReadEnvironmentDirectory(a0 context.Context, a1 sessions.Environment, a2 string) (proto.WorkspaceDirectoryResult, error) {

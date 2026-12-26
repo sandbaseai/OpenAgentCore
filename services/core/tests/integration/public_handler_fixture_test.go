@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"testing"
 
@@ -249,6 +250,11 @@ func (s strictStandIn) ReadEnvironmentDirectory(context.Context, sessions.Enviro
 func (s strictStandIn) WriteEnvironmentFile(context.Context, sessions.Environment, string, []byte) (int64, error) {
 	s.unexpected("WriteEnvironmentFile")
 	return 0, nil
+}
+
+func (s strictStandIn) ReadEnvironmentFile(context.Context, sessions.Environment, string, string, func(execution.EnvironmentFile) (io.Writer, error)) error {
+	s.unexpected("ReadEnvironmentFile")
+	return nil
 }
 
 func (s strictStandIn) DiscoverConfiguration(context.Context, string, sandbox.ConfigurationDiscoveryInput) (sandbox.ConfigurationOptions, error) {
