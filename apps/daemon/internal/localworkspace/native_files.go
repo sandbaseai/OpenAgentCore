@@ -356,19 +356,8 @@ func (b *Binding) ReadWorkspaceFileRange(ctx context.Context, path string, offse
 		return result, ErrWorkspaceReadUnavailable
 	}
 	defer root.Close()
-	parts := strings.Split(path, "/")
-	partial := ""
-	for i, part := range parts {
-		partial = filepath.Join(partial, part)
-		info, err := root.Lstat(partial)
-		switch {
-		case errors.Is(err, fs.ErrPermission):
-			return result, fs.ErrPermission
-		case err != nil:
-			return result, fs.ErrNotExist
-		case i < len(parts)-1 && !info.IsDir(), i == len(parts)-1 && !info.Mode().IsRegular():
-			return result, fs.ErrNotExist
-		}
+	if _, err = nativeRegularChain(root, path); err != nil {
+		return result, err
 	}
 	file, err := openNativePath(root, local)
 	if errors.Is(err, fs.ErrPermission) {
@@ -400,7 +389,39 @@ func (b *Binding) ReadWorkspaceFileRange(ctx context.Context, path string, offse
 	if after != before {
 		return result, ErrWorkspaceFileChanged
 	}
+	// os.Root follows in-workspace links in parent components. Checking the
+	// chain again after the read proves that the opened file is still the one
+	// the link-free path names, so a parent swapped for a link reads as missing.
+	final, err := nativeRegularChain(root, path)
+	if err != nil {
+		return result, err
+	}
+	if opened, err := file.Stat(); err != nil || !os.SameFile(final, opened) {
+		return result, fs.ErrNotExist
+	}
 	return WorkspaceReadResult{Data: data, Truncated: offset+expected < before.SizeBytes, File: &before}, nil
+}
+
+// nativeRegularChain requires every parent component to be a directory and
+// the final component to be a regular file, all without following a link.
+func nativeRegularChain(root *os.Root, path string) (os.FileInfo, error) {
+	parts := strings.Split(path, "/")
+	partial := ""
+	var info os.FileInfo
+	for i, part := range parts {
+		partial = filepath.Join(partial, part)
+		var err error
+		info, err = root.Lstat(partial)
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			return nil, fs.ErrPermission
+		case err != nil:
+			return nil, fs.ErrNotExist
+		case i < len(parts)-1 && !info.IsDir(), i == len(parts)-1 && !info.Mode().IsRegular():
+			return nil, fs.ErrNotExist
+		}
+	}
+	return info, nil
 }
 
 func nativeFileIdentity(file *os.File) (proto.WorkspaceFileIdentity, error) {

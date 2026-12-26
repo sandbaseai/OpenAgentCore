@@ -61,7 +61,7 @@ How Core reads depends on whether the Environment's Runtime connection selected 
 
 | Connection | Files served | ETag and `Last-Modified` | Change during the read |
 | --- | --- | --- | --- |
-| Selected the extension | Up to 200 MiB, read in 1 MiB windows | ETag from the file's size, modification time, device and inode; `Last-Modified` is the modification time. A 304 check reads one byte | Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it |
+| Selected the extension | Up to 200 MiB, read in 1 MiB windows | ETag from the file's size, modification time, device and inode; `Last-Modified` is the modification time. A 304 check reads one byte. A write that keeps the size and restores the modification time of the same file keeps the ETag | Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it |
 | Without the extension | Up to 1 MiB, read at once after a directory read confirms that no parent is a symbolic link | ETag from the SHA-256 of the content; no `Last-Modified`. A 304 check reads the content | Not detected within the single read |
 
 The two ETag forms never compare equal.
