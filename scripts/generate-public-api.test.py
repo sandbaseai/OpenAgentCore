@@ -35,7 +35,7 @@ class PublicAPITests(unittest.TestCase):
 
     def test_diagnostic_extensions_do_not_change_official_routes(self):
         extensions = [p for p, item in self.public['paths'].items() if item.get('get', {}).get('x-agents-core-extension')]
-        self.assertEqual(sorted(extensions), ['/agents/sessions/{session_id}/diagnostics', '/agents/sessions/{session_id}/input-receipts', '/agents/sessions/{session_id}/turns/{turn_id}/diagnostics'])
+        self.assertEqual(sorted(extensions), ['/agents/environments/{environment_id}/files/content', '/agents/sessions/{session_id}/diagnostics', '/agents/sessions/{session_id}/input-receipts', '/agents/sessions/{session_id}/turns/{turn_id}/diagnostics'])
         routes = json.loads((generator.CONTRACT / 'upstream-routes.json').read_text())['routes']
         self.assertEqual(len(routes), 73)
         self.assertTrue(all('/diagnostics' not in p for p in routes))

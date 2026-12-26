@@ -1,7 +1,7 @@
 ---
 title: "OpenAI 兼容性"
 source: contracts/agents-api/index.md
-source_hash: 0e1cffb8375939b10b9bb378bfbb3ba823393f44ef01f9927bab83deaf56c0b6
+source_hash: 02d54a70e3039e42b06b5952bc0eeab06a372783b7b092637c0cf1512d0c89ff
 ---
 
 Core 实现下方固定版本的 OpenAI Agents API。本台账列出各项资源的覆盖情况、相对于官方服务的所有差异以及已知缺口。
@@ -45,7 +45,7 @@ Go 输入投影排除 `packages.system`，保留下方记录的明确拒绝行�
 | Artifacts | retrieve, list, delete, content | 已实现 | [Environment files and Artifacts](environment-files.md) |
 | Subagents | retrieve, list; Items; Turns retrieve and list; Turn Items | 部分实现：只读子级工作；不支持实时子级进度或可选原生操作 | [Subagents](subagents.md) |
 | Environments | create, retrieve, list | 已为 `openai_hosted` 实现；Session 用 `environment.environment_id` 挂载独立 Environment，同一时刻只挂载一个 Session | [独立 Environment](environments.md#standalone-environments) |
-| Environment files | create, list | 已实现；列表不会递归 | [Environment files and Artifacts](environment-files.md) |
+| Environment files | create, list | 已实现；列表不会递归。Core 扩展[文件内容](environment-files.md#read-file-content)读取单个文件 | [Environment files and Artifacts](environment-files.md) |
 | Environment 模板 | create, retrieve, update, list, delete | 已实现；执行限制列于 [known gaps](#known-gaps) | [Environment 模板](environments.md#templates) |
 | Vaults | create, retrieve, update, list, delete | 已实现 | [Vaults and Credentials](vaults.md) |
 | Vault Credentials | create, retrieve, update, list, delete | 已支持 `static_bearer` 和 `mcp_oauth`，含 `metadata` | [Vaults and Credentials](vaults.md) |

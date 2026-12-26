@@ -40,7 +40,7 @@ Evidence for a status comes from the pinned official SDK and raw HTTP against th
 | Artifacts | retrieve, list, delete, content | Implemented | [Environment files and Artifacts](./environment-files.md) |
 | Subagents | retrieve, list; Items; Turns retrieve and list; Turn Items | Partial: read-only child work; no live child progress or optional native operations | [Subagents](./subagents.md) |
 | Environments | create, retrieve, list | Implemented for `openai_hosted`; a Session attaches a standalone Environment with `environment.environment_id`, one Session at a time | [Standalone Environments](./environments.md#standalone-environments) |
-| Environment files | create, list | Implemented; the list is not recursive | [Environment files and Artifacts](./environment-files.md) |
+| Environment files | create, list | Implemented; the list is not recursive. The Core extension [file content](./environment-files.md#read-file-content) reads one file | [Environment files and Artifacts](./environment-files.md) |
 | Environment Templates | create, retrieve, update, list, delete | Implemented; execution limits are listed under [known gaps](#known-gaps) | [Environment Templates](./environments.md#templates) |
 | Vaults | create, retrieve, update, list, delete | Implemented | [Vaults and Credentials](./vaults.md) |
 | Vault Credentials | create, retrieve, update, list, delete | Implemented for `static_bearer` and `mcp_oauth`, with `metadata` | [Vaults and Credentials](./vaults.md) |

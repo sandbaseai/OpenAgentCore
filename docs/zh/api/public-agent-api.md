@@ -1,7 +1,7 @@
 ---
 title: "Agents API 指南"
 source: docs/api/public-agent-api.md
-source_hash: 6b3dcb6687236899354c27b84c4373627178ea5beb0b05a5b16b455ffa574d97
+source_hash: 87d90a5ff8faee317518fa38d89ebc767c007449919877c08e3d1717952cfbf5
 ---
 
 Core 在 `/v1` 提供 OpenAI Agents API。本指南用官方 OpenAI SDK 和普通 HTTP 两种方式演示每项常见任务，并说明 Core 与 OpenAI 的差异。如果尚未启动过 Session，请先阅读[运行第一个 Session](../getting-started/quickstart.md)。
@@ -58,7 +58,7 @@ agents /agents
 | [Vaults](#vaults) | `/vaults` | MCP 服务器的只写凭据 |
 | Subagents | `/agents/sessions/{id}/subagents` | 只读的子任务；请参阅 [子 Agent](../../../contracts/agents-api/zh/subagents.md) |
 
-Core 保留固定版本 SDK 的全部路由，完整列表见 [upstream-routes.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream-routes.json)。配置扩展位于 [`x_agents_core`](#core-extensions)。使用 Project key 的[输入回执扩展](../../../contracts/agents-api/zh/sessions-events.md#input-receipts)可准确识别批次受理产生的用户 Item，不改变官方 events 响应。
+Core 保留固定版本 SDK 的全部路由，完整列表见 [upstream-routes.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream-routes.json)。配置扩展位于 [`x_agents_core`](#core-extensions)。使用 Project key 的[输入回执扩展](../../../contracts/agents-api/zh/sessions-events.md#input-receipts)可准确识别批次受理产生的用户 Item，不改变官方 events 响应。[Environment 文件内容扩展](../../../contracts/agents-api/zh/environment-files.md#read-file-content)读取单个实时工作区文件。
 
 ## 常见任务 {#common-tasks}
 
@@ -497,6 +497,7 @@ agents "/agents/environments/$ENV_ID/files" -d '{"type": "file_id", "file_id": "
 - `inline` 数据使用 base64，解码后最大为 5 MiB；`file_id` 最大为 50 MiB。
 - 系统会创建父目录。已有文件绝不会被覆盖（400）。
 - 列表显示单个目录中的普通文件，不会递归列出内容。列表使用 `page` 令牌分页，并返回 `next`。
+- Core 扩展 `GET /agents/environments/{id}/files/content?path=/workspace/...` 返回一个文件的字节，并带可用于 `If-None-Match` 的 `ETag`（[读取文件内容](../../../contracts/agents-api/zh/environment-files.md#read-file-content)）。SDK 没有对应方法；请使用 SDK 的原始 HTTP 客户端或 curl 调用。
 
 ### Artifacts {#artifacts}
 

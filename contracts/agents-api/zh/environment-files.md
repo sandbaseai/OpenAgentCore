@@ -1,10 +1,10 @@
 ---
 title: "Environment 文件与 Artifact"
 source: contracts/agents-api/environment-files.md
-source_hash: 74b5a88b73547f028fb005f5878eb00a613b927b357ca16f18c105e0aa8e0eb8
+source_hash: 92c5497272b81af0381c14c30261336a09a7e0f7a57bf53b859db7e83f8836e2
 ---
 
-Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
+Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件；Core 扩展 `/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
 
 路由遵循 [upstream.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream.json) 中固定版本 SDK：[Environment files 资源](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/resources/beta/agents/environments/files.py)、[列表参数](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/file_list_params.py)、[EnvironmentFile](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/environment_file.py) 和 [TokenPage](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/pagination.py)。要求 `OpenAI-Beta: agents=v1` 头。
 
@@ -13,10 +13,10 @@ Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/en
 - Environment 文件适用于 `openai_hosted` 和 `self_hosted` Environment。`none` Environment 返回 503 `execution_unavailable`。
 - 公开路径从 `/workspace` 开始，代表 Environment 在机器上实际位置的工作区目录。
 - 首先在调用方项目查找 Environment；不存在或属于其他范围的 ID 返回 404。
-- 未挂载任何 Session 的独立 Environment，两种操作均返回 409 `conflict_error`，“Attach a session to this environment before using its files.”
-- 仍为 `pending` 的 `openai_hosted` Environment，两种操作均返回 400 `the hosted environment is still provisioning; wait until it is connected before accessing files`。初始输入在获得沙箱之前过期的 Environment 保持 `pending`，直到[新输入到达](./sandbox-deployment.md#generation-ownership-and-rollout)。此检查在请求验证之后、任何源 File 查询之前执行。其他状态继续处理，Runtime 不可达时返回 503。
+- 未挂载任何 Session 的独立 Environment，所有操作均返回 409 `conflict_error`，“Attach a session to this environment before using its files.”
+- 仍为 `pending` 的 `openai_hosted` Environment，所有操作均返回 400 `the hosted environment is still provisioning; wait until it is connected before accessing files`。初始输入在获得沙箱之前过期的 Environment 保持 `pending`，直到[新输入到达](./sandbox-deployment.md#generation-ownership-and-rollout)。此检查在请求验证之后、任何源 File 查询之前执行。其他状态继续处理，Runtime 不可达时返回 503。
 - 文件操作在现有请求期限内等待 Environment 初始化完成；`connected` 本身不表示已就绪，初始化失败或执行容量耗尽仍返回 503。
-- 列表和写入不启动 Turn，也不向模型发送输入。
+- 列表、读取和写入不启动 Turn，也不向模型发送输入。
 
 ## 列出文件 {#list-files}
 
@@ -46,6 +46,39 @@ Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/en
 | 重复 `path`、`limit`、`order` 或 `page` | 共享重复字段错误（[列表规则](wire-semantics.md)） |
 
 未知查询键忽略。每个键显式空值均无效。`%GG` 或 `;` 分隔符等格式错误查询编码返回 400 `invalid_request`。
+
+## 读取文件内容 {#read-file-content}
+
+`GET /agents/environments/{environment_id}/files/content?path=/workspace/...` 是 OpenAgentCore 扩展；固定版本 SDK 没有读取工作区文件的操作。它在 Environment 连接期间返回一个普通文件的完整字节，包括 Turn 运行期间，不需要 Artifact 捕获。
+
+| 请求 | 规则 |
+| --- | --- |
+| `path` | 必填且只出现一次。规则与消息同[创建文件](#create-a-file)的 `path`：绝对路径、位于 `/workspace` 之下且不是根本身、至多 4,096 字节 UTF-8、不含空、`.` 或 `..` 组件、不含反斜杠、NUL、CR 或 LF。缺少 `path` 返回 400 `Missing required parameter: 'path'.`，`param` 为 `"path"`；重复时返回共享的重复字段错误 |
+| `If-None-Match` | 可选。之前响应中的强 ETag |
+| 其他 | 忽略未知查询键。不支持 `Range`；`HEAD` 和其他方法返回 405 |
+
+200 响应带 `Content-Type: application/octet-stream`、`Content-Length`、`ETag`、带最后一段路径的 `Content-Disposition: attachment`、`Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。ETag 是不透明的强校验值，引号内至多 64 个可打印字符；调用方只比较、不解析。文件不变时它保持不变，文件被覆盖、截断或替换后它会变化。`If-None-Match` 等于当前 ETag 时返回 304，无正文，带 `ETag` 和 `Cache-Control: no-store`。
+
+Core 的读取方式取决于 Environment 的 Runtime 连接是否选择了[工作区读取 range 扩展](../../../docs/zh/runtime-protocol.md#workspace-read-range-extension)：
+
+| 连接 | 可读文件 | ETag 与 `Last-Modified` | 读取期间文件变化 |
+| --- | --- | --- | --- |
+| 已选择扩展 | 至多 200 MiB，按 1 MiB 窗口读取 | ETag 由文件大小、修改时间、设备和 inode 得出；`Last-Modified` 为修改时间。304 检查读取 1 字节 | 每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃 |
+| 未选择扩展 | 至多 1 MiB，在目录读取确认没有任一父级为符号链接后一次读取 | ETag 由内容的 SHA-256 得出；无 `Last-Modified`。304 检查读取内容 | 单次读取内不检测 |
+
+两种 ETag 形式永不相等。
+
+| 状态 | type / code | 情形 |
+| --- | --- | --- |
+| 400 | `invalid_request_error` | `path` 无效；`pending` 的 `openai_hosted` Environment，同列表 |
+| 404 | `not_found_error` | Environment 不存在或属于其他范围；文件不存在、为目录或其他非普通条目，或 `path` 任一级为符号链接。从不跟随链接 |
+| 409 | `conflict_error` | 未挂载任何 Session 的 Environment，同列表 |
+| 405 | `unsupported_operation` | `GET` 以外的方法 |
+| 413 | `request_too_large` | 文件大于 200 MiB |
+| 503 | `execution_unavailable` | `none` Environment、Runtime 不可达、权限错误、第一个窗口读取期间文件变化，或超时：每次 Runtime 读取 12 秒、Core gateway 17 秒、整个请求 120 秒。同一 Runtime 连接上已有内容读取在途时也返回此错误，并带 `Retry-After: 1`；内容读取从不排队 |
+| 503 | `runtime_capability_unavailable` | 未选择扩展的连接上，文件大于 1 MiB |
+
+内容读取使用 Runtime 的普通读取容量，从不占用输出导出槽，因此不会延迟 Artifact 捕获。Turn 运行期间的读取针对该 Turn；Turn 在读取中途结束时，后续窗口失败，正文变短。空闲时的读取使用只读 preparation，并在读取期间持有 Session 的调度预约，与列表相同。
 
 ## 创建文件 {#create-a-file}
 
