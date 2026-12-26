@@ -113,6 +113,12 @@ func (w *Worker) runDirectoryRead(owner context.Context, request directoryReadRe
 		return
 	}
 	if request.content != nil {
+		// Only the workspace read range extension checks every path component
+		// within the read, so a connection without it serves no content.
+		if !peer.WorkspaceReadRange() {
+			result.err = ErrRuntimeCapabilityUnavailable
+			return
+		}
 		// The read streams to its caller but runs on this Worker: the caller
 		// leaving, the Worker stopping or its ownership ending each stop it.
 		operation, stop := context.WithCancel(request.ctx)

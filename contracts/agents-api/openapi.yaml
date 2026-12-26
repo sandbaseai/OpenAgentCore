@@ -8783,7 +8783,7 @@
     },
     "/agents/environments/{environment_id}/files/content": {
       "get": {
-        "description": "OpenAgentCore extension. Project key only. Returns the complete bytes of one regular file in a connected Environment's live workspace. A symbolic link at any level, a directory and a missing file are not found. The ETag is an opaque strong or weak validator; If-None-Match with the current value returns 304. A file above 1 MiB on a Runtime connection without the workspace read range extension returns runtime_capability_unavailable. Another content read in flight on the same Runtime connection returns execution_unavailable with Retry-After. A body shorter than Content-Length means the file changed during the read and must be discarded.",
+        "description": "OpenAgentCore extension. Project key only. Returns the complete bytes of one regular file in a connected Environment's live workspace. A symbolic link at any level, a directory and a missing file are not found. The ETag is an opaque strong or weak validator; If-None-Match with the current value returns 304. A Runtime connection without the workspace read range extension returns runtime_capability_unavailable. Another content read in flight on the same Runtime connection returns execution_unavailable with Retry-After. A body shorter than Content-Length means the file changed during the read and must be discarded.",
         "parameters": [
           {
             "description": "Environment ID",

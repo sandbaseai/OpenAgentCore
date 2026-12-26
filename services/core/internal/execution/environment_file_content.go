@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"path"
 	"sync"
 	"time"
 
@@ -29,20 +28,19 @@ var (
 	// ErrEnvironmentFileBusy reports another content read in flight on the
 	// same Runtime connection. Content reads never queue.
 	ErrEnvironmentFileBusy = errors.New("environment file content read already in flight on this Runtime connection")
-	// ErrRuntimeCapabilityUnavailable reports a file above one base byte read
-	// on a Runtime connection without the workspace read range extension.
-	ErrRuntimeCapabilityUnavailable = errors.New("runtime connection cannot read this file")
+	// ErrRuntimeCapabilityUnavailable reports a Runtime connection without
+	// the workspace read range extension, which serves no content read.
+	ErrRuntimeCapabilityUnavailable = errors.New("runtime connection cannot read file content")
 	// ErrEnvironmentFileChanged reports a file whose identity changed between
 	// ranged reads, after the response metadata was committed.
 	ErrEnvironmentFileChanged = errors.New("environment file changed during the content read")
 )
 
-// EnvironmentFile is the metadata of one content read. ModifiedAt is set only
-// when the Runtime reported the file identity.
+// EnvironmentFile is the metadata of one content read.
 type EnvironmentFile struct {
 	SizeBytes   int64
 	ETag        string
-	ModifiedAt  *time.Time
+	ModifiedAt  time.Time
 	NotModified bool
 }
 
@@ -133,10 +131,7 @@ func (c *contentRead) read(ctx context.Context, peer *runtimegateway.Session, ta
 		return ErrEnvironmentFileBusy
 	}
 	defer release()
-	if peer.WorkspaceReadRange() {
-		return c.readRanged(ctx, peer, target)
-	}
-	return c.readBase(ctx, peer, target)
+	return c.readRanged(ctx, peer, target)
 }
 
 // readRanged streams the file in protocol-sized windows. The first window
@@ -196,56 +191,11 @@ func (c *contentRead) readRanged(ctx context.Context, peer *runtimegateway.Sessi
 	}
 }
 
-// readBase reads a file that fits in one base byte read. The base read
-// checks only the final component, so the parent chain is first confirmed as
-// real directories by a directory read, which never follows a link. A parent
-// replaced by an in-workspace link between the two reads is still followed;
-// only the range extension checks the chain within the read itself.
-func (c *contentRead) readBase(ctx context.Context, peer *runtimegateway.Session, target proto.WorkspaceReadPayload) error {
-	if parent := path.Dir(target.Path); parent != "." {
-		listing := target
-		listing.Path, listing.MaxEntries = parent, 1
-		result, err := peer.ListWorkspaceDirectory(ctx, listing)
-		switch {
-		case err != nil:
-			return ErrExecutionUnavailable
-		case result.Outcome == "rejected" && (result.ErrorCode == proto.WorkspaceReadNotDirectory || result.ErrorCode == "not_found"):
-			return sessions.ErrNotFound
-		case result.Outcome != "completed":
-			return ErrExecutionUnavailable
-		}
-	}
-	read := target
-	read.MaxBytes = proto.WorkspaceReadMaxBytes
-	result, err := peer.ReadWorkspaceFile(ctx, read)
-	if err != nil {
-		return ErrExecutionUnavailable
-	}
-	if result.Outcome != "completed" {
-		return contentReadError(result)
-	}
-	if result.Truncated {
-		return ErrRuntimeCapabilityUnavailable
-	}
-	digest := sha256.Sum256(result.Data)
-	file := EnvironmentFile{SizeBytes: int64(len(result.Data)), ETag: `"c-` + base64.RawURLEncoding.EncodeToString(digest[:]) + `"`}
-	if file.ETag == c.ifNoneMatch {
-		file.NotModified = true
-		return c.begin(file)
-	}
-	if err := c.begin(file); err != nil {
-		return err
-	}
-	return c.write(result.Data)
-}
-
-// contentReadError maps a Runtime refusal. The base reader refuses a
-// non-regular final component as an invalid request; Core validated the
-// request itself, so both refusals mean the path names no readable file.
+// contentReadError maps a Runtime refusal.
 func contentReadError(result proto.WorkspaceReadResultPayload) error {
 	if result.Outcome == "rejected" {
 		switch result.ErrorCode {
-		case "not_found", "invalid_request":
+		case "not_found":
 			return sessions.ErrNotFound
 		case proto.WorkspaceReadFileChanged:
 			return ErrEnvironmentFileChanged
@@ -256,7 +206,7 @@ func contentReadError(result proto.WorkspaceReadResultPayload) error {
 
 func rangedFile(identity proto.WorkspaceFileIdentity, notModified bool) EnvironmentFile {
 	modified := time.Unix(0, identity.ModifiedUnixNS).UTC()
-	return EnvironmentFile{SizeBytes: identity.SizeBytes, ETag: identityETag(identity), ModifiedAt: &modified, NotModified: notModified}
+	return EnvironmentFile{SizeBytes: identity.SizeBytes, ETag: identityETag(identity), ModifiedAt: modified, NotModified: notModified}
 }
 
 // identityETag derives an opaque validator from the file identity. Without a

@@ -152,7 +152,7 @@ func TestEnvironmentFileContentStreamsRangedWindows(t *testing.T) {
 	releaseContent(t, h, request)
 	got := awaitContentResult(t, result)
 	if got.err != nil || got.opens != 1 || !bytes.Equal(got.body.Bytes(), data) || got.file.SizeBytes != file.SizeBytes || got.file.NotModified ||
-		got.file.ModifiedAt == nil || got.file.ModifiedAt.UnixNano() != file.ModifiedUnixNS || !strings.HasPrefix(got.file.ETag, `"`) || len(got.file.ETag) > 66 {
+		got.file.ModifiedAt.UnixNano() != file.ModifiedUnixNS || !strings.HasPrefix(got.file.ETag, `"`) || len(got.file.ETag) > 66 {
 		t.Fatal("ranged content", got.err, got.opens, got.body.Len(), got.file)
 	}
 
@@ -294,65 +294,20 @@ func TestEnvironmentFileContentRangedLimitsAndRejections(t *testing.T) {
 	}
 }
 
-func TestEnvironmentFileContentBaseConnectionReadsSmallFilesOnly(t *testing.T) {
+// A connection without the workspace read range extension serves no content
+// read: Core refuses before any preparation or Runtime read, so the next frame
+// on the connection belongs to a later directory read.
+func TestEnvironmentFileContentRequiresTheRangeExtension(t *testing.T) {
 	h, w, environment := contentWorker(t, false)
-	result := startContentRead(t.Context(), w, environment, "outputs/extras/cover.png", "")
-	request := preparedContent(t, h)
-	// The base byte read checks only the final component; the parent chain is
-	// confirmed first by a directory read, which never follows a link.
-	id, input := nextWorkspaceRead(t, h)
-	if input.Operation != "directory" || input.Path != "outputs/extras" {
-		t.Fatal("parent chain was not checked", input)
+	got := awaitContentResult(t, startContentRead(t.Context(), w, environment, "outputs/extras/cover.png", ""))
+	if !errors.Is(got.err, execution.ErrRuntimeCapabilityUnavailable) || got.opens != 0 || got.body.Len() != 0 {
+		t.Fatal("content read without the range extension", got.err, got.opens)
 	}
-	h.write(id, proto.TypeWorkspaceReadResult, proto.WorkspaceReadResultPayload{Outcome: "completed", CloseAcknowledged: true, Directory: &proto.WorkspaceDirectoryResult{Entries: []proto.WorkspaceDirectoryEntry{}}})
-	id, input = nextWorkspaceRead(t, h)
-	if input.Operation != "" || input.Offset != nil || input.MaxBytes != proto.WorkspaceReadMaxBytes {
-		t.Fatal("base connection received an offset", input)
-	}
-	data := bytes.Repeat([]byte("p"), proto.WorkspaceReadMaxBytes)
-	h.write(id, proto.TypeWorkspaceReadResult, proto.WorkspaceReadResultPayload{Outcome: "completed", CloseAcknowledged: true, Data: data})
-	releaseContent(t, h, request)
-	got := awaitContentResult(t, result)
-	if got.err != nil || !bytes.Equal(got.body.Bytes(), data) || got.file.ModifiedAt != nil || !strings.HasPrefix(got.file.ETag, `"c-`) {
-		t.Fatal("small file", got.err, got.file)
-	}
-
-	// The same content is a 304; a larger file needs the extension.
-	for _, test := range []struct {
-		ifNoneMatch string
-		result      proto.WorkspaceReadResultPayload
-		check       func(*contentResult) bool
-	}{
-		{got.file.ETag, proto.WorkspaceReadResultPayload{Outcome: "completed", CloseAcknowledged: true, Data: data}, func(r *contentResult) bool {
-			return r.err == nil && r.file.NotModified && r.body.Len() == 0
-		}},
-		{"", proto.WorkspaceReadResultPayload{Outcome: "completed", CloseAcknowledged: true, Data: data, Truncated: true}, func(r *contentResult) bool {
-			return errors.Is(r.err, execution.ErrRuntimeCapabilityUnavailable) && r.opens == 0
-		}},
-		{"", proto.WorkspaceReadResultPayload{Outcome: "rejected", ErrorCode: "invalid_request"}, func(r *contentResult) bool {
-			return errors.Is(r.err, sessions.ErrNotFound) && r.opens == 0
-		}},
-	} {
-		result := startContentRead(t.Context(), w, environment, "outputs/extras/cover.png", test.ifNoneMatch)
-		request := preparedContent(t, h)
-		id, _ := nextWorkspaceRead(t, h)
-		h.write(id, proto.TypeWorkspaceReadResult, proto.WorkspaceReadResultPayload{Outcome: "completed", CloseAcknowledged: true, Directory: &proto.WorkspaceDirectoryResult{Entries: []proto.WorkspaceDirectoryEntry{}}})
-		id, _ = nextWorkspaceRead(t, h)
-		h.write(id, proto.TypeWorkspaceReadResult, test.result)
-		releaseContent(t, h, request)
-		if got := awaitContentResult(t, result); !test.check(got) {
-			t.Fatal(test.ifNoneMatch, test.result.Outcome, got.err, got.file)
-		}
-	}
-
-	// A linked or missing parent is not found.
-	result = startContentRead(t.Context(), w, environment, "linked/cover.png", "")
-	request = preparedContent(t, h)
-	id, _ = nextWorkspaceRead(t, h)
-	h.write(id, proto.TypeWorkspaceReadResult, proto.WorkspaceReadResultPayload{Outcome: "rejected", ErrorCode: proto.WorkspaceReadNotDirectory})
-	releaseContent(t, h, request)
-	if got := awaitContentResult(t, result); !errors.Is(got.err, sessions.ErrNotFound) {
-		t.Fatal("linked parent", got.err)
+	listing := startDirectoryRead(t.Context(), w, environment)
+	request, read := prepareDirectoryRead(t, h, environment)
+	completeDirectoryRead(t, h, request, read, false, false)
+	if got := awaitDirectoryResult(t, listing); got.err != nil {
+		t.Fatal("directory read after a refused content read", got.err)
 	}
 }
 

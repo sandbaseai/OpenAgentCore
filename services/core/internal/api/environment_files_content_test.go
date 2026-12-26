@@ -46,7 +46,7 @@ func (c *environmentContentFixture) read(_ context.Context, _ sessions.Environme
 
 func environmentContentHandler(t *testing.T) (http.Handler, *environmentFilesFixture, *environmentContentFixture) {
 	t.Helper()
-	content := &environmentContentFixture{data: []byte("hello"), file: execution.EnvironmentFile{SizeBytes: 5, ETag: `"i-abc"`}}
+	content := &environmentContentFixture{data: []byte("hello"), file: execution.EnvironmentFile{SizeBytes: 5, ETag: `"i-abc"`, ModifiedAt: time.Unix(1, 0).UTC()}}
 	h, f := environmentFilesHandler(t, func(_ *Dependencies, fakes *testFakes) {
 		fakes.workspaces.readEnvironmentFile = content.read
 		fakes.metrics.recordUnavailable = func() {}
@@ -69,7 +69,7 @@ func requestEnvironmentContent(h http.Handler, id, query, key string, header htt
 func TestEnvironmentFileContentStreamsBytesWithValidators(t *testing.T) {
 	h, f, content := environmentContentHandler(t)
 	modified := time.Date(2026, 12, 26, 1, 2, 3, 400, time.UTC)
-	content.file.ModifiedAt = &modified
+	content.file.ModifiedAt = modified
 	w := requestEnvironmentContent(h, f.environment.ID, "?path=/workspace/outputs/extras/%E9%85%8D%E4%B9%90.wav&unknown=1", "files-key", nil)
 	if w.Code != 200 || w.Body.String() != "hello" || content.path != "outputs/extras/配乐.wav" {
 		t.Fatal(w.Code, w.Body, content.path)
@@ -83,18 +83,17 @@ func TestEnvironmentFileContentStreamsBytesWithValidators(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	// The base path has a content-derived ETag and no file identity.
-	content.file = execution.EnvironmentFile{SizeBytes: 5, ETag: `"c-xyz"`}
+	// A weak validator is sent unchanged.
+	content.file.ETag = `W/"i-weak"`
 	w = requestEnvironmentContent(h, f.environment.ID, "?path=/workspace/a.txt", "files-key", nil)
-	if w.Code != 200 || w.Header().Get("Last-Modified") != "" || w.Header().Get("ETag") != `"c-xyz"` || w.Header().Get("Content-Disposition") != `attachment; filename=a.txt` {
+	if w.Code != 200 || w.Header().Get("ETag") != `W/"i-weak"` || w.Header().Get("Content-Disposition") != `attachment; filename=a.txt` {
 		t.Fatal(w.Code, w.Header())
 	}
 }
 
 func TestEnvironmentFileContentNotModified(t *testing.T) {
 	h, f, content := environmentContentHandler(t)
-	modified := time.Unix(1, 0).UTC()
-	content.file.ModifiedAt = &modified
+	content.file.ModifiedAt = time.Unix(1, 0).UTC()
 	w := requestEnvironmentContent(h, f.environment.ID, "?path=/workspace/a.txt", "files-key", http.Header{"If-None-Match": {` "i-abc" `}})
 	if w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != `"i-abc"` || w.Header().Get("Last-Modified") == "" || w.Header().Get("Cache-Control") != "no-store" || content.ifNoneMatch != `"i-abc"` {
 		t.Fatal(w.Code, w.Header(), w.Body)
