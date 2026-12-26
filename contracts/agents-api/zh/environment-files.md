@@ -1,7 +1,7 @@
 ---
 title: "Environment 文件与 Artifact"
 source: contracts/agents-api/environment-files.md
-source_hash: 6d4123b7e04d6ac598971ef89f58e7cfc440e58da91a043866d31acb5a791723
+source_hash: c1c413fecce8285005c6f3fa5412c816e58daa5376987f09d306082bb5551bbc
 ---
 
 Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件；Core 扩展 `/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
@@ -63,7 +63,7 @@ Core 的读取方式取决于 Environment 的 Runtime 连接是否选择了[工�
 
 | 连接 | 可读文件 | ETag 与 `Last-Modified` | 读取期间文件变化 |
 | --- | --- | --- | --- |
-| 已选择扩展 | 至多 200 MiB，按 1 MiB 窗口读取 | ETag 由文件大小、修改时间、设备和 inode 得出；`Last-Modified` 为修改时间。304 检查读取 1 字节 | 每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃 |
+| 已选择扩展 | 至多 200 MiB，按 1 MiB 窗口读取 | ETag 由文件大小、修改时间、设备和 inode 得出；`Last-Modified` 为修改时间。304 检查读取 1 字节。保持大小并恢复同一文件修改时间的写入不改变 ETag | 每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃 |
 | 未选择扩展 | 至多 1 MiB，在目录读取确认没有任一父级为符号链接后一次读取 | ETag 由内容的 SHA-256 得出；无 `Last-Modified`。304 检查读取内容 | 单次读取内不检测 |
 
 两种 ETag 形式永不相等。
