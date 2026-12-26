@@ -62,14 +62,14 @@ How Core reads depends on whether the Environment's Runtime connection selected 
 | Connection | Files served | ETag and `Last-Modified` | Change during the read |
 | --- | --- | --- | --- |
 | Selected the extension | Up to 200 MiB, read in 1 MiB windows | ETag from the file's size, modification time, status change time, device and inode; `Last-Modified` is the modification time. A 304 check reads one byte. The ETag is strong when the Runtime reports a status change time (Linux and macOS). A Windows Runtime reports none: the ETag is weak, and a write that keeps the size and restores the modification time keeps it | Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it. A write that keeps the identity of a weak ETag is not detected |
-| Without the extension | Up to 1 MiB, read at once after a directory read confirms that no parent is a symbolic link | ETag from the SHA-256 of the content; no `Last-Modified`. A 304 check reads the content | Not detected within the single read |
+| Without the extension | Up to 1 MiB, read at once after a directory read confirms that no parent is a symbolic link. The read itself checks only the final component, so a parent replaced by a link to another workspace directory between the two Runtime reads is followed; the Runtime never leaves the workspace | ETag from the SHA-256 of the content; no `Last-Modified`. A 304 check reads the content | Not detected within the single read |
 
 The two ETag forms never compare equal.
 
 | Status | Type / code | Case |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | Invalid `path`; a pending `openai_hosted` Environment, as for listing |
-| 404 | `not_found_error` | A missing or foreign Environment; a missing file, a directory or another non-regular entry, or a symbolic link at any level of `path`. Links are never followed |
+| 404 | `not_found_error` | A missing or foreign Environment; a missing file, a directory or another non-regular entry, or a symbolic link at any level of `path`. Links are never followed, except the parent replaced during a read on a connection without the extension, described above |
 | 409 | `conflict_error` | An Environment that no Session is attached to, as for listing |
 | 405 | `unsupported_operation` | Any method other than `GET` |
 | 413 | `request_too_large` | A file larger than 200 MiB |

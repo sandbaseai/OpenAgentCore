@@ -198,7 +198,9 @@ func (c *contentRead) readRanged(ctx context.Context, peer *runtimegateway.Sessi
 
 // readBase reads a file that fits in one base byte read. The base read
 // checks only the final component, so the parent chain is first confirmed as
-// real directories by a directory read, which never follows a link.
+// real directories by a directory read, which never follows a link. A parent
+// replaced by an in-workspace link between the two reads is still followed;
+// only the range extension checks the chain within the read itself.
 func (c *contentRead) readBase(ctx context.Context, peer *runtimegateway.Session, target proto.WorkspaceReadPayload) error {
 	if parent := path.Dir(target.Path); parent != "." {
 		listing := target
