@@ -113,13 +113,18 @@ func (w *Worker) runDirectoryRead(owner context.Context, request directoryReadRe
 		return
 	}
 	if request.content != nil {
+		// The read streams to its caller but runs on this Worker: the caller
+		// leaving, the Worker stopping or its ownership ending each stop it.
+		operation, stop := context.WithCancel(request.ctx)
+		defer stop()
+		defer context.AfterFunc(owner, stop)()
 		target := proto.WorkspaceReadPayload{EnvironmentID: environment.ID, Path: request.path}
 		if !prepare {
 			target.RunID = run
-			result.err = request.content.read(request.ctx, peer, target)
+			result.err = request.content.read(operation, peer, target)
 			return
 		}
-		result.err = w.dispatcher.withPreparedWorkspace(request.ctx, peer, session, environment, bound, func(ctx context.Context, handle string) error {
+		result.err = w.dispatcher.withPreparedWorkspace(operation, peer, session, environment, bound, func(ctx context.Context, handle string) error {
 			target.Handle = handle
 			return request.content.read(ctx, peer, target)
 		})
