@@ -20,6 +20,9 @@ type WorkspaceReadPayload struct {
 	MaxBytes      int    `json:"max_bytes"`
 	Operation     string `json:"operation,omitempty"`
 	MaxEntries    int    `json:"max_entries,omitempty"`
+	// Offset is the first byte of a byte read. Only a connection that selected
+	// the workspace read range extension carries it.
+	Offset *int64 `json:"offset,omitempty"`
 }
 
 // WorkspaceReadResultPayload never infers file settlement from local process exit.
@@ -30,4 +33,7 @@ type WorkspaceReadResultPayload struct {
 	CloseAcknowledged bool                      `json:"close_acknowledged,omitempty"`
 	ErrorCode         string                    `json:"error_code,omitempty"`
 	Directory         *WorkspaceDirectoryResult `json:"directory,omitempty"`
+	// File is present exactly on a completed byte read of a connection that
+	// selected the workspace read range extension.
+	File *WorkspaceFileIdentity `json:"file,omitempty"`
 }

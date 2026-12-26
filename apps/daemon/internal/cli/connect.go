@@ -333,10 +333,11 @@ func advertisedKinds(registry *agent.Registry, canExport bool) []proto.Supported
 func pumpConn(parentCtx context.Context, conn *transport.Conn, registry *agent.Registry, boot *machineapi.BootstrapResponse, agentCLIs agentCLIDiscovery) error {
 	local := localworkspace.Current()
 	router, err := dispatch.New(dispatch.Config{
-		Registry:       registry,
-		Sender:         conn,
-		Log:            obslog.Bg(),
-		LocalWorkspace: local,
+		Registry:           registry,
+		Sender:             conn,
+		Log:                obslog.Bg(),
+		LocalWorkspace:     local,
+		WorkspaceReadRange: conn.WorkspaceReadRange(),
 	})
 	if err != nil {
 		return fmt.Errorf("router init: %w", err)

@@ -19,6 +19,7 @@ func TestNativeDirectoryFailureMapping(t *testing.T) {
 		{localworkspace.ErrWorkspaceReadInvalid, "rejected", "invalid_request"},
 		{fs.ErrNotExist, "rejected", "not_found"},
 		{fs.ErrPermission, "rejected", "permission_denied"},
+		{localworkspace.ErrWorkspaceFileChanged, "rejected", proto.WorkspaceReadFileChanged},
 		{localworkspace.ErrWorkspaceReadUncertain, "unknown", "read_unconfirmed"},
 	} {
 		got := workspaceReadResult(localworkspace.WorkspaceReadResult{}, test.err, 0)

@@ -121,9 +121,17 @@ func (h *Handler) WS(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, http.StatusBadRequest, "unsupported_execution_flow", "unsupported execution flow offer")
 		return
 	}
+	workspaceReadRange, err := proto.NegotiateWorkspaceRead(r.Header.Values(proto.WorkspaceReadHeader))
+	if err != nil {
+		writeAuthError(w, http.StatusBadRequest, "unsupported_workspace_read", "unsupported workspace read offer")
+		return
+	}
 	responseHeader := make(http.Header)
 	if eventCredit {
 		responseHeader.Set(proto.ExecutionFlowHeader, proto.ExecutionFlowCreditV1)
+	}
+	if workspaceReadRange {
+		responseHeader.Set(proto.WorkspaceReadHeader, proto.WorkspaceReadRangeV1)
 	}
 	conn, err := h.upgrader.Upgrade(w, r, responseHeader)
 	if err != nil {
@@ -141,6 +149,7 @@ func (h *Handler) WS(w http.ResponseWriter, r *http.Request) {
 	}
 	sess := NewSession(conn, auth.DeviceID, version, h.cfg.Registry, h.cfg.Log)
 	sess.eventCredit = eventCredit
+	sess.workspaceReadRange = workspaceReadRange
 	sess.heartbeat = h.cfg.Heartbeat
 	sess.archivedCancellations = h.cfg.ArchivedCancellations
 	sess.credentialHash = runtimedevice.HashCredential(token)
