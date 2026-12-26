@@ -57,23 +57,16 @@ Unknown query keys are ignored. An explicit empty value is invalid for every key
 
 A 200 response has `Content-Type: application/octet-stream`, `Content-Length`, `ETag`, `Content-Disposition: attachment` with the final path component, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The ETag is an opaque validator of at most 64 printable characters inside its quotes, either strong or weak (`W/` prefix); callers compare it and never parse it. It stays the same while the file is unchanged. A strong ETag changes whenever the file's bytes change, including through truncation or replacement. When `If-None-Match` equals the current ETag the response is 304 with no body, `ETag` and `Cache-Control: no-store`.
 
-How Core reads depends on whether the Environment's Runtime connection selected the [workspace read range extension](../../docs/runtime-protocol.md#workspace-read-range-extension):
-
-| Connection | Files served | ETag and `Last-Modified` | Change during the read |
-| --- | --- | --- | --- |
-| Selected the extension | Up to 200 MiB, read in 1 MiB windows | ETag from the file's size, modification time, status change time, device and inode; `Last-Modified` is the modification time. A 304 check reads one byte. The ETag is strong when the Runtime reports a status change time (Linux and macOS). A Windows Runtime reports none: the ETag is weak, and a write that keeps the size and restores the modification time keeps it | Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it. A write that keeps the identity of a weak ETag is not detected |
-| Without the extension | Up to 1 MiB, read at once after a directory read confirms that no parent is a symbolic link. The read itself checks only the final component, so a parent replaced by a link to another workspace directory between the two Runtime reads is followed; the Runtime never leaves the workspace | ETag from the SHA-256 of the content; no `Last-Modified`. A 304 check reads the content | Not detected within the single read |
-
-The two ETag forms never compare equal.
+The read needs an Environment whose Runtime connection selected the [workspace read range extension](../../docs/runtime-protocol.md#workspace-read-range-extension); any other connection returns 503 `runtime_capability_unavailable` before Core reads anything. Core reads up to 200 MiB in 1 MiB windows. The ETag comes from the file's size, modification time, status change time, device and inode, and `Last-Modified` is the modification time. A 304 check reads one byte. The ETag is strong when the Runtime reports a status change time (Linux and macOS). A Windows Runtime reports none: the ETag is weak, and a write that keeps the size and restores the modification time keeps it. Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it. A write that keeps the identity of a weak ETag is not detected.
 
 | Status | Type / code | Case |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | Invalid `path`; a pending `openai_hosted` Environment, as for listing |
-| 404 | `not_found_error` | A missing or foreign Environment; a missing file, a directory or another non-regular entry, or a symbolic link at any level of `path`. Links are never followed, except the parent replaced during a read on a connection without the extension, described above |
+| 404 | `not_found_error` | A missing or foreign Environment; a missing file, a directory or another non-regular entry, or a symbolic link at any level of `path`. Links are never followed |
 | 405 | `unsupported_operation` | Any method other than `GET` |
 | 413 | `request_too_large` | A file larger than 200 MiB |
 | 503 | `execution_unavailable` | A `none` Environment, an unreachable Runtime, a permission error, a file that changed while the first window was read, or a timeout: 12 seconds per Runtime read, 17 seconds in Core's gateway, 120 seconds for the whole request. Another content read already in flight on the same Runtime connection also returns this, with `Retry-After: 1`; content reads never queue |
-| 503 | `runtime_capability_unavailable` | A file larger than 1 MiB on a connection without the extension |
+| 503 | `runtime_capability_unavailable` | A Runtime connection without the workspace read range extension |
 
 A content read uses the Runtime's ordinary read capacity and never the output export slot, so it does not delay Artifact capture. A read during a running Turn targets that Turn; when the Turn ends mid-read, later windows fail and the body is short. An idle read uses the read-only preparation and holds the Session's scheduling reservation for the read, as listing does.
 
