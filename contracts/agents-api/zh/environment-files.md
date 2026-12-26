@@ -1,7 +1,7 @@
 ---
 title: "Environment 文件与 Artifact"
 source: contracts/agents-api/environment-files.md
-source_hash: 77b0ec9a77eecdef41e4be4a1003e525c38248c9e259c51a554f3fa416cdf981
+source_hash: bb33994e8b34ce05e041de1254a0fea845172ff15ab777b524d3a0c70c0a280e
 ---
 
 Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件；Core 扩展 `/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
@@ -59,24 +59,17 @@ Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/en
 
 200 响应带 `Content-Type: application/octet-stream`、`Content-Length`、`ETag`、带最后一段路径的 `Content-Disposition: attachment`、`Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。ETag 是不透明的校验值，引号内至多 64 个可打印字符，可能是强 ETag 或弱 ETag（`W/` 前缀）；调用方只比较、不解析。文件不变时它保持不变。文件字节发生任何变化（包括截断或替换）时，强 ETag 都会变化。`If-None-Match` 等于当前 ETag 时返回 304，无正文，带 `ETag` 和 `Cache-Control: no-store`。
 
-Core 的读取方式取决于 Environment 的 Runtime 连接是否选择了[工作区读取 range 扩展](../../../docs/zh/runtime-protocol.md#workspace-read-range-extension)：
-
-| 连接 | 可读文件 | ETag 与 `Last-Modified` | 读取期间文件变化 |
-| --- | --- | --- | --- |
-| 已选择扩展 | 至多 200 MiB，按 1 MiB 窗口读取 | ETag 由文件大小、修改时间、状态变更时间、设备和 inode 得出；`Last-Modified` 为修改时间。304 检查读取 1 字节。Runtime 报告状态变更时间时（Linux 和 macOS）ETag 为强 ETag。Windows Runtime 不报告该时间：ETag 为弱 ETag，保持大小并恢复修改时间的写入不改变它 | 每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃。保持弱 ETag 身份不变的写入不会被检测到 |
-| 未选择扩展 | 至多 1 MiB，在目录读取确认没有任一父级为符号链接后一次读取。读取本身只检查最后一段，因此在两次 Runtime 读取之间被替换为指向工作区内其他目录的链接的父级会被跟随；Runtime 从不离开工作区 | ETag 由内容的 SHA-256 得出；无 `Last-Modified`。304 检查读取内容 | 单次读取内不检测 |
-
-两种 ETag 形式永不相等。
+读取要求 Environment 的 Runtime 连接选择了[工作区读取 range 扩展](../../../docs/zh/runtime-protocol.md#workspace-read-range-extension)；其他连接在 Core 读取任何内容之前返回 503 `runtime_capability_unavailable`。Core 至多读取 200 MiB，按 1 MiB 窗口读取。ETag 由文件大小、修改时间、状态变更时间、设备和 inode 得出，`Last-Modified` 为修改时间。304 检查读取 1 字节。Runtime 报告状态变更时间时（Linux 和 macOS）ETag 为强 ETag。Windows Runtime 不报告该时间：ETag 为弱 ETag，保持大小并恢复修改时间的写入不改变它。每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃。保持弱 ETag 身份不变的写入不会被检测到。
 
 | 状态 | type / code | 情形 |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | `path` 无效；`pending` 的 `openai_hosted` Environment，同列表 |
-| 404 | `not_found_error` | Environment 不存在或属于其他范围；文件不存在、为目录或其他非普通条目，或 `path` 任一级为符号链接。从不跟随链接，上文所述未选择扩展的连接上读取期间被替换的父级除外 |
+| 404 | `not_found_error` | Environment 不存在或属于其他范围；文件不存在、为目录或其他非普通条目，或 `path` 任一级为符号链接。从不跟随链接 |
 | 409 | `conflict_error` | 未挂载任何 Session 的 Environment，同列表 |
 | 405 | `unsupported_operation` | `GET` 以外的方法 |
 | 413 | `request_too_large` | 文件大于 200 MiB |
 | 503 | `execution_unavailable` | `none` Environment、Runtime 不可达、权限错误、第一个窗口读取期间文件变化，或超时：每次 Runtime 读取 12 秒、Core gateway 17 秒、整个请求 120 秒。同一 Runtime 连接上已有内容读取在途时也返回此错误，并带 `Retry-After: 1`；内容读取从不排队 |
-| 503 | `runtime_capability_unavailable` | 未选择扩展的连接上，文件大于 1 MiB |
+| 503 | `runtime_capability_unavailable` | Runtime 连接未选择工作区读取 range 扩展 |
 
 内容读取使用 Runtime 的普通读取容量，从不占用输出导出槽，因此不会延迟 Artifact 捕获。Turn 运行期间的读取针对该 Turn；Turn 在读取中途结束时，后续窗口失败，正文变短。空闲时的读取使用只读 preparation，并在读取期间持有 Session 的调度预约，与列表相同。
 
