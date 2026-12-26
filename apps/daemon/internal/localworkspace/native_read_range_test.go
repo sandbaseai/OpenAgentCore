@@ -93,6 +93,59 @@ func TestNativeRangedReadDetectsReplacementAndTruncation(t *testing.T) {
 	}
 }
 
+// An in-place write that keeps the size and restores the modification time
+// still changes the identity through the status change time.
+func TestNativeRangedReadDetectsRestoredModificationTime(t *testing.T) {
+	b := nativeFileBinding(t)
+	path := filepath.Join(b.workspace, "outputs", "a.bin")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte("a"), 64), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := b.ReadWorkspaceFileRange(t.Context(), "outputs/a.bin", 0, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if first.File.ChangedUnixNS != 0 {
+			t.Fatal("Windows reported a change time a process can set", first.File)
+		}
+		return
+	}
+	if first.File.ChangedUnixNS == 0 {
+		t.Fatal("change time missing", first.File)
+	}
+	modified := time.Unix(0, first.File.ModifiedUnixNS)
+	// The change time has the file system's timestamp granularity, so a write
+	// within the same tick as the original can keep it; a later one cannot.
+	for attempt := 0; ; attempt++ {
+		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('b' + attempt%2)}, 64), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		second, err := b.ReadWorkspaceFileRange(t.Context(), "outputs/a.bin", 32, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := *second.File
+		kept.ChangedUnixNS = first.File.ChangedUnixNS
+		if kept != *first.File {
+			t.Fatal("overwrite did not keep size, modification time and inode", second.File, first.File)
+		}
+		if second.File.ChangedUnixNS != first.File.ChangedUnixNS {
+			return
+		}
+		if attempt == 50 {
+			t.Fatal("overwrite kept the change time", second.File)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestNativeRangedReadNeverFollowsLinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symbolic links need elevated rights on Windows")

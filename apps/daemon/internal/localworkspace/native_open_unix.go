@@ -14,11 +14,12 @@ func openNativePath(root *os.Root, path string) (*os.File, error) {
 	return root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 }
 
-// nativeFileID reports the device and inode of an opened file.
-func nativeFileID(_ *os.File, info os.FileInfo) (uint64, uint64, error) {
+// nativeFileID reports the device, inode and status change time of an
+// opened file.
+func nativeFileID(_ *os.File, info os.FileInfo) (uint64, uint64, int64, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, 0, errors.New("file identity unavailable")
+		return 0, 0, 0, errors.New("file identity unavailable")
 	}
-	return uint64(stat.Dev), uint64(stat.Ino), nil
+	return uint64(stat.Dev), uint64(stat.Ino), nativeChangeTime(stat), nil
 }

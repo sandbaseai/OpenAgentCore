@@ -139,7 +139,7 @@ func TestEnvironmentFileContentStreamsRangedWindows(t *testing.T) {
 	for i := range data {
 		data[i] = byte(i % 251)
 	}
-	file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 1_766_000_000_123_456_789, Device: 7, Inode: 9}
+	file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 1_766_000_000_123_456_789, ChangedUnixNS: 1_766_000_000_223_456_789, Device: 7, Inode: 9}
 	result := startContentRead(t.Context(), w, environment, "outputs/extras/score.wav", "")
 	request := preparedContent(t, h)
 	for _, want := range []int64{0, proto.WorkspaceReadMaxBytes} {
@@ -169,24 +169,83 @@ func TestEnvironmentFileContentStreamsRangedWindows(t *testing.T) {
 	if notModified.err != nil || !notModified.file.NotModified || notModified.body.Len() != 0 || notModified.file.ETag != got.file.ETag {
 		t.Fatal("matching validator", notModified.err, notModified.file)
 	}
+
+	// An in-place write that keeps the size and restores the modification
+	// time advances only the change time; the old validator no longer matches.
+	rewritten := bytes.Repeat([]byte("r"), len(data))
+	overwritten := file
+	overwritten.ChangedUnixNS++
+	result = startContentRead(t.Context(), w, environment, "outputs/extras/score.wav", got.file.ETag)
+	request = preparedContent(t, h)
+	id, input = nextWorkspaceRead(t, h)
+	answerWindow(t, h, id, input, overwritten, rewritten)
+	for _, want := range []int64{0, proto.WorkspaceReadMaxBytes} {
+		id, input := nextWorkspaceRead(t, h)
+		if *input.Offset != want {
+			t.Fatal("unexpected window", *input.Offset)
+		}
+		answerWindow(t, h, id, input, overwritten, rewritten)
+	}
+	releaseContent(t, h, request)
+	changed := awaitContentResult(t, result)
+	if changed.err != nil || changed.file.NotModified || !bytes.Equal(changed.body.Bytes(), rewritten) || changed.file.ETag == got.file.ETag ||
+		changed.file.ModifiedAt.UnixNano() != file.ModifiedUnixNS {
+		t.Fatal("overwrite with restored modification time", changed.err, changed.file, changed.body.Len())
+	}
 }
 
-func TestEnvironmentFileContentAbortsWhenIdentityChanges(t *testing.T) {
+// A Runtime without a status change time yields a weak validator that still
+// answers If-None-Match.
+func TestEnvironmentFileContentWeakValidatorWithoutChangeTime(t *testing.T) {
 	h, w, environment := contentWorker(t, true)
-	data := bytes.Repeat([]byte("a"), proto.WorkspaceReadMaxBytes+1)
-	file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 1, Device: 1, Inode: 1}
-	result := startContentRead(t.Context(), w, environment, "outputs/a.bin", "")
+	data := []byte("weak")
+	file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 3, Device: 1, Inode: 1}
+	result := startContentRead(t.Context(), w, environment, "outputs/a.txt", "")
 	request := preparedContent(t, h)
 	id, input := nextWorkspaceRead(t, h)
 	answerWindow(t, h, id, input, file, data)
-	id, input = nextWorkspaceRead(t, h)
-	replaced := file
-	replaced.Inode = 2
-	answerWindow(t, h, id, input, replaced, data)
 	releaseContent(t, h, request)
 	got := awaitContentResult(t, result)
-	if !errors.Is(got.err, execution.ErrEnvironmentFileChanged) || got.opens != 1 || int64(got.body.Len()) >= file.SizeBytes {
-		t.Fatal("replacement between windows", got.err, got.body.Len())
+	if got.err != nil || !bytes.Equal(got.body.Bytes(), data) || !strings.HasPrefix(got.file.ETag, `W/"i-`) {
+		t.Fatal("weak validator", got.err, got.file)
+	}
+	result = startContentRead(t.Context(), w, environment, "outputs/a.txt", got.file.ETag)
+	request = preparedContent(t, h)
+	id, input = nextWorkspaceRead(t, h)
+	answerWindow(t, h, id, input, file, data)
+	releaseContent(t, h, request)
+	if notModified := awaitContentResult(t, result); notModified.err != nil || !notModified.file.NotModified || notModified.file.ETag != got.file.ETag {
+		t.Fatal("weak validator match", notModified.err, notModified.file)
+	}
+}
+
+func TestEnvironmentFileContentAbortsWhenIdentityChanges(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*proto.WorkspaceFileIdentity)
+	}{
+		{"replacement", func(file *proto.WorkspaceFileIdentity) { file.Inode = 2 }},
+		// An in-place write of the same length that restores the modification time.
+		{"restored modification time", func(file *proto.WorkspaceFileIdentity) { file.ChangedUnixNS++ }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, w, environment := contentWorker(t, true)
+			data := bytes.Repeat([]byte("a"), proto.WorkspaceReadMaxBytes+1)
+			file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 1, ChangedUnixNS: 1, Device: 1, Inode: 1}
+			result := startContentRead(t.Context(), w, environment, "outputs/a.bin", "")
+			request := preparedContent(t, h)
+			id, input := nextWorkspaceRead(t, h)
+			answerWindow(t, h, id, input, file, data)
+			id, input = nextWorkspaceRead(t, h)
+			changed := file
+			test.change(&changed)
+			answerWindow(t, h, id, input, changed, data)
+			releaseContent(t, h, request)
+			got := awaitContentResult(t, result)
+			if !errors.Is(got.err, execution.ErrEnvironmentFileChanged) || got.opens != 1 || int64(got.body.Len()) >= file.SizeBytes {
+				t.Fatal("change between windows", got.err, got.body.Len())
+			}
+		})
 	}
 }
 
@@ -342,7 +401,7 @@ func TestEnvironmentFileContentDuringActiveRunLeavesCaptureIndependent(t *testin
 	}
 	h.write(prepare.ID, proto.TypePreparationStatus, proto.PreparationStatusPayload{Handle: handle, Revision: 3, State: "started", RunID: start.RunID})
 	data := bytes.Repeat([]byte("m"), proto.WorkspaceReadMaxBytes+1)
-	file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 5, Device: 1, Inode: 1}
+	file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 5, ChangedUnixNS: 6, Device: 1, Inode: 1}
 	result := startContentRead(t.Context(), w, environment, "outputs/extras/music.wav", "")
 	read := h.read(proto.TypeWorkspaceRead)
 	var input proto.WorkspaceReadPayload

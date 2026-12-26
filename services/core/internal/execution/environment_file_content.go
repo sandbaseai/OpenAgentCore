@@ -257,13 +257,20 @@ func rangedFile(identity proto.WorkspaceFileIdentity, notModified bool) Environm
 	return EnvironmentFile{SizeBytes: identity.SizeBytes, ETag: identityETag(identity), ModifiedAt: &modified, NotModified: notModified}
 }
 
-// identityETag derives an opaque strong validator from the file identity.
+// identityETag derives an opaque validator from the file identity. Without a
+// status change time a write that keeps the size and restores the
+// modification time keeps the identity, so the validator is weak.
 func identityETag(identity proto.WorkspaceFileIdentity) string {
-	var raw [32]byte
+	var raw [40]byte
 	binary.BigEndian.PutUint64(raw[0:], uint64(identity.SizeBytes))
 	binary.BigEndian.PutUint64(raw[8:], uint64(identity.ModifiedUnixNS))
-	binary.BigEndian.PutUint64(raw[16:], identity.Device)
-	binary.BigEndian.PutUint64(raw[24:], identity.Inode)
+	binary.BigEndian.PutUint64(raw[16:], uint64(identity.ChangedUnixNS))
+	binary.BigEndian.PutUint64(raw[24:], identity.Device)
+	binary.BigEndian.PutUint64(raw[32:], identity.Inode)
 	digest := sha256.Sum256(raw[:])
-	return `"i-` + base64.RawURLEncoding.EncodeToString(digest[:]) + `"`
+	tag := `"i-` + base64.RawURLEncoding.EncodeToString(digest[:]) + `"`
+	if identity.ChangedUnixNS == 0 {
+		return "W/" + tag
+	}
+	return tag
 }

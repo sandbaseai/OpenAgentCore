@@ -20,16 +20,16 @@ import (
 var errEnvironmentFileContentPath = &fieldError{param: "path", message: "Missing required parameter: 'path'."}
 
 // @Summary Read an Environment file
-// @Description OpenAgentCore extension. Project key only. Returns the complete bytes of one regular file in a connected Environment's live workspace. A symbolic link at any level, a directory and a missing file are not found. The ETag is an opaque strong validator; If-None-Match with the current value returns 304. A file above 1 MiB on a Runtime connection without the workspace read range extension returns runtime_capability_unavailable. Another content read in flight on the same Runtime connection returns execution_unavailable with Retry-After. A body shorter than Content-Length means the file changed during the read and must be discarded.
+// @Description OpenAgentCore extension. Project key only. Returns the complete bytes of one regular file in a connected Environment's live workspace. A symbolic link at any level, a directory and a missing file are not found. The ETag is an opaque strong or weak validator; If-None-Match with the current value returns 304. A file above 1 MiB on a Runtime connection without the workspace read range extension returns runtime_capability_unavailable. Another content read in flight on the same Runtime connection returns execution_unavailable with Retry-After. A body shorter than Content-Length means the file changed during the read and must be discarded.
 // @Tags Environments
 // @Produce octet-stream
 // @Security ProjectKey
 // @Param environment_id path string true "Environment ID"
 // @Param path query string true "Absolute canonical path inside /workspace"
-// @Param If-None-Match header string false "A strong ETag returned earlier"
+// @Param If-None-Match header string false "An ETag returned earlier, sent unchanged"
 // @Success 200 {file} file "File bytes"
 // @Success 304 "The file still has the ETag in If-None-Match"
-// @Header 200,304 {string} ETag "Opaque strong validator of the file version"
+// @Header 200,304 {string} ETag "Opaque validator of the file version; weak (W/) when the Runtime reports no status change time"
 // @Header 200,304 {string} Last-Modified "File modification time, present only when the Runtime reports file identity"
 // @Header 200 {string} Content-Disposition "attachment with the final path component"
 // @Failure 400,401,404,405,409,413,500 {object} v1.ErrorResponse

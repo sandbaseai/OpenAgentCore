@@ -432,9 +432,9 @@ func nativeFileIdentity(file *os.File) (proto.WorkspaceFileIdentity, error) {
 	if !info.Mode().IsRegular() {
 		return proto.WorkspaceFileIdentity{}, fs.ErrNotExist
 	}
-	device, inode, err := nativeFileID(file, info)
+	device, inode, changed, err := nativeFileID(file, info)
 	if err != nil {
 		return proto.WorkspaceFileIdentity{}, ErrWorkspaceReadUncertain
 	}
-	return proto.WorkspaceFileIdentity{SizeBytes: info.Size(), ModifiedUnixNS: info.ModTime().UnixNano(), Device: device, Inode: inode}, nil
+	return proto.WorkspaceFileIdentity{SizeBytes: info.Size(), ModifiedUnixNS: info.ModTime().UnixNano(), ChangedUnixNS: changed, Device: device, Inode: inode}, nil
 }

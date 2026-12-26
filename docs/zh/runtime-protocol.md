@@ -1,7 +1,7 @@
 ---
 title: "Core–Runtime 协议"
 source: docs/runtime-protocol.md
-source_hash: 6f073228f16f21bfb4af7c53dd3b11e63d490f43848ef40a7917cdc4bfa75cb2
+source_hash: 6f25fef95edd31fa563197273f8d05507ff28580bfc34c0b97cc23ccf2aac140
 ---
 
 Core–Runtime 协议连接 Core 与 Runtime daemon，定义 daemon 连接上消息的含义和顺序。托管和自托管 Runtime 使用同一协议。
@@ -311,7 +311,7 @@ Core 在 Turn outcome 中将接受的值保存为 `engine_error_code` 和 `engin
 
 本可选连接扩展 `workspace-read-range-v1` 保持 `proto.Version` 不变。支持它的 Runtime 在经过认证的 WebSocket upgrade 中发送且仅发送一个 `X-Oac-Workspace-Read: range-v1` header。Core 在 101 响应中返回同一 header 表示选择；两端在该物理连接内固定选择结果，在计划内重连中保留 dispatcher 的 Runtime 采用新连接的选择。缺少请求声明或响应选择时，明确使用基础字节读取。未知、空值或重复声明返回 HTTP 400；响应选择无效属于永久握手失败。重连时重新协商。
 
-在选择了该扩展的连接上，字节读取可带 `offset`（0 到 200 MiB），完成的字节读取带 `file`：已打开文件的 `size_bytes`、`modified_unix_ns`、`device` 和 `inode`。Runtime 对路径的每一级做不跟随链接的 stat，因此任一级为符号链接、目录或其他非普通条目时都按 `not_found` 处理；它以不跟随链接的方式打开文件，从已打开的描述符取得身份，读取窗口后再次对描述符 stat。身份变化或窗口不足时以 `file_changed` 拒绝且不带字节。数据恰好是从 `offset` 起至 `max_bytes` 或文件末尾的字节，`truncated` 表示窗口之后仍有字节；offset 超过文件末尾时不返回字节但返回身份。Core 从不在未选择该扩展的连接上发送 `offset`，并拒绝该连接上的 `file` 或 `file_changed`。内容读取使用普通的 `workspace_read` 容量，从不占用导出槽；Core 每个连接同一时刻只接纳一个文件内容读取（[Environment Files 契约](../../contracts/agents-api/zh/environment-files.md#read-file-content)）。
+在选择了该扩展的连接上，字节读取可带 `offset`（0 到 200 MiB），完成的字节读取带 `file`：已打开文件的 `size_bytes`、`modified_unix_ns`、`changed_unix_ns`、`device` 和 `inode`。`changed_unix_ns` 是状态变更时间（`st_ctim`），每次写入和时间戳更新都会推进它，且任何进程都无法将其改回；Linux 或 macOS Runtime 报告它，Windows Runtime 省略它，因为在 Windows 上有写权限的进程可以设置变更时间。Runtime 对路径的每一级做不跟随链接的 stat，因此任一级为符号链接、目录或其他非普通条目时都按 `not_found` 处理；它以不跟随链接的方式打开文件，从已打开的描述符取得身份，读取窗口后再次对描述符 stat。身份变化或窗口不足时以 `file_changed` 拒绝且不带字节。数据恰好是从 `offset` 起至 `max_bytes` 或文件末尾的字节，`truncated` 表示窗口之后仍有字节；offset 超过文件末尾时不返回字节但返回身份。Core 从不在未选择该扩展的连接上发送 `offset`，并拒绝该连接上的 `file` 或 `file_changed`。内容读取使用普通的 `workspace_read` 容量，从不占用导出槽；Core 每个连接同一时刻只接纳一个文件内容读取（[Environment Files 契约](../../contracts/agents-api/zh/environment-files.md#read-file-content)）。
 
 准入前，请求 payload 与 correlation ID 受限；过长 ID 不回显，过大的 trace metadata 不进入回复。原始 read result 受限于 transport frame 之内。这些是私有 transport 限制，不是公开 Files 参数。成功读取要求完整字节或明确截断，并确认原生 close。安全的原生拒绝不携带字节；中断或有歧义的读取保持未知，并停止该 owner 的后续读取。已 dispatch 的读取在 observer 取消以及资源转移或释放后仍保留有限时等待方，资源关闭阻止新准入。gateway 限制订阅，不在重连后重试或重放读取；重复的 pending operation ID 不能启动另一次读取。
 
