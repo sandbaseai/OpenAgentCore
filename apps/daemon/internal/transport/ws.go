@@ -185,8 +185,8 @@ func (c *Conn) Err() error {
 func (c *Conn) DeviceID() string { return c.deviceID }
 
 // WorkspaceReadRange reports whether this connection selected the workspace
-// read range extension.
-func (c *Conn) WorkspaceReadRange() bool { return c.workspaceReadRange }
+// read range extension. A nil Conn, which carries no frames, selected nothing.
+func (c *Conn) WorkspaceReadRange() bool { return c != nil && c.workspaceReadRange }
 
 // Send marshals env, queues it, and blocks until written (or ctx fires
 // / conn closes). Safe for concurrent callers — the write goroutine is

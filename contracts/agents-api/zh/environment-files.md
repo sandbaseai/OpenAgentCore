@@ -53,7 +53,7 @@ Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/en
 
 | 请求 | 规则 |
 | --- | --- |
-| `path` | 必填且只出现一次。规则与消息同[创建文件](#create-a-file)的 `path`：绝对路径、位于 `/workspace` 之下且不是根本身、至多 4,096 字节 UTF-8、不含空、`.` 或 `..` 组件、不含反斜杠、NUL、CR 或 LF。缺少 `path` 返回 400 `Missing required parameter: 'path'.`，`param` 为 `"path"`；重复时返回共享的重复字段错误 |
+| `path` | 必填且只出现一次。规则与消息同[创建文件](#create-a-file)的 `path`：绝对路径、位于 `/workspace` 之下且不是根本身、至多 4,096 字节 UTF-8、不含空、`.` 或 `..` 组件、不含反斜杠、NUL、CR 或 LF。缺少 `path` 返回 400 `Missing required parameter: 'path'.`，带 `param: "path"`；重复时返回共享的重复字段错误 |
 | `If-None-Match` | 可选。之前响应中的强 ETag |
 | 其他 | 忽略未知查询键。不支持 `Range`；`HEAD` 和其他方法返回 405 |
 
