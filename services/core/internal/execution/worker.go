@@ -334,6 +334,10 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 	writesCompleted := make(chan writeCompletion, w.executionConcurrency())
 	readsCompleted := make(chan readCompletion, w.executionConcurrency())
 	reads := 0
+	// contents holds the Sessions with a content read in flight. A second one
+	// is busy before it reaches the Session reservation, which an idle
+	// Session's first read already holds.
+	contents := make(map[string]bool)
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	schedule := workerSchedule{}
@@ -374,6 +378,10 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 			}
 			rescanOnCompletion = false
 		case request := <-w.directoryReads:
+			if request.content != nil && contents[request.environment.AttachedSessionID] {
+				request.reply(directoryReadResult{err: ErrEnvironmentFileBusy})
+				continue
+			}
 			if request.ctx.Err() != nil || reads == w.executionConcurrency() || (!active[request.environment.AttachedSessionID] && slots() >= w.executionConcurrency()) {
 				request.reply(directoryReadResult{err: ErrExecutionUnavailable})
 				continue
@@ -384,6 +392,9 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 				w.observeSlots(slots())
 			}
 			reads++
+			if request.content != nil {
+				contents[request.environment.AttachedSessionID] = true
+			}
 			running.Add(1)
 			go func() {
 				defer running.Done()
@@ -397,6 +408,9 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 			continue
 		case read := <-readsCompleted:
 			reads--
+			if read.request.content != nil {
+				delete(contents, read.request.environment.AttachedSessionID)
+			}
 			if read.id != "" {
 				delete(active, read.id)
 				w.observeSlots(slots())

@@ -382,6 +382,25 @@ func TestEnvironmentFileContentAdmitsOneReadPerConnection(t *testing.T) {
 	release()
 }
 
+// A second content read of an idle Environment is busy while the first holds
+// the Session's reservation; it does not fall through to a generic failure.
+func TestEnvironmentFileContentOverlappingReadsOfAnIdleEnvironment(t *testing.T) {
+	h, w, environment := contentWorker(t, true)
+	data := []byte("first")
+	file := proto.WorkspaceFileIdentity{SizeBytes: int64(len(data)), ModifiedUnixNS: 1, ChangedUnixNS: 1, Device: 1, Inode: 1}
+	first := startContentRead(t.Context(), w, environment, "outputs/a.txt", "")
+	request := preparedContent(t, h)
+	id, input := nextWorkspaceRead(t, h)
+	if got := awaitContentResult(t, startContentRead(t.Context(), w, environment, "outputs/b.txt", "")); !errors.Is(got.err, execution.ErrEnvironmentFileBusy) || got.opens != 0 {
+		t.Fatal("overlapping content read", got.err, got.opens)
+	}
+	answerWindow(t, h, id, input, file, data)
+	releaseContent(t, h, request)
+	if got := awaitContentResult(t, first); got.err != nil || !bytes.Equal(got.body.Bytes(), data) {
+		t.Fatal("first content read", got.err, got.body.Len())
+	}
+}
+
 // A content read during a running Turn targets that Run and does not use the
 // export slot, so Artifact capture at Turn completion proceeds meanwhile.
 func TestEnvironmentFileContentDuringActiveRunLeavesCaptureIndependent(t *testing.T) {
