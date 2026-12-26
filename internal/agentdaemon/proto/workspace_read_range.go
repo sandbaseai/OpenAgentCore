@@ -18,9 +18,14 @@ const (
 
 // WorkspaceFileIdentity is the opened regular file's metadata. Equal values
 // across ranged reads mean no replacement, truncation or write was observed.
+// ChangedUnixNS is the status change time, which every write and timestamp
+// update advances and no process can set back. A Runtime whose platform keeps
+// no such time omits it, and then a write that keeps the size and restores
+// the modification time leaves the identity unchanged.
 type WorkspaceFileIdentity struct {
 	SizeBytes      int64  `json:"size_bytes"`
 	ModifiedUnixNS int64  `json:"modified_unix_ns"`
+	ChangedUnixNS  int64  `json:"changed_unix_ns,omitempty"`
 	Device         uint64 `json:"device"`
 	Inode          uint64 `json:"inode"`
 }
@@ -41,7 +46,7 @@ func NegotiateWorkspaceRead(values []string) (bool, error) {
 // request: the data is exactly the requested window of the reported file.
 func ValidWorkspaceFileRead(result WorkspaceReadResultPayload, offset int64, limit int) bool {
 	file := result.File
-	if file == nil || file.SizeBytes < 0 || offset < 0 || limit < 1 {
+	if file == nil || file.SizeBytes < 0 || file.ChangedUnixNS < 0 || offset < 0 || limit < 1 {
 		return false
 	}
 	expected := min(max(file.SizeBytes-offset, 0), int64(limit))

@@ -63,9 +63,14 @@ func TestWorkspaceReadRangeWireFields(t *testing.T) {
 	if !strings.Contains(string(ranged), `"offset":0`) {
 		t.Fatalf("explicit zero offset dropped: %s", ranged)
 	}
-	result, _ := json.Marshal(WorkspaceReadResultPayload{Outcome: "completed", File: &WorkspaceFileIdentity{SizeBytes: 3, ModifiedUnixNS: 4, Device: 5, Inode: 6}})
-	if !strings.Contains(string(result), `"file":{"size_bytes":3,"modified_unix_ns":4,"device":5,"inode":6}`) {
+	result, _ := json.Marshal(WorkspaceReadResultPayload{Outcome: "completed", File: &WorkspaceFileIdentity{SizeBytes: 3, ModifiedUnixNS: 4, ChangedUnixNS: 7, Device: 5, Inode: 6}})
+	if !strings.Contains(string(result), `"file":{"size_bytes":3,"modified_unix_ns":4,"changed_unix_ns":7,"device":5,"inode":6}`) {
 		t.Fatalf("file identity wire form: %s", result)
+	}
+	// A Runtime without a status change time omits it.
+	result, _ = json.Marshal(WorkspaceReadResultPayload{Outcome: "completed", File: &WorkspaceFileIdentity{SizeBytes: 3, ModifiedUnixNS: 4, Device: 5, Inode: 6}})
+	if !strings.Contains(string(result), `"file":{"size_bytes":3,"modified_unix_ns":4,"device":5,"inode":6}`) {
+		t.Fatalf("file identity without change time: %s", result)
 	}
 }
 
@@ -94,5 +99,8 @@ func TestValidWorkspaceFileRead(t *testing.T) {
 	}
 	if ValidWorkspaceFileRead(WorkspaceReadResultPayload{Outcome: "completed"}, 0, 1) {
 		t.Fatal("read without identity accepted")
+	}
+	if ValidWorkspaceFileRead(WorkspaceReadResultPayload{Outcome: "completed", File: &WorkspaceFileIdentity{SizeBytes: 0, ChangedUnixNS: -1}}, 0, 1) {
+		t.Fatal("negative change time accepted")
 	}
 }

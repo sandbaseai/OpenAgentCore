@@ -52,16 +52,16 @@ Unknown query keys are ignored. An explicit empty value is invalid for every key
 | Request | Rule |
 | --- | --- |
 | `path` | Required, exactly once. The same rules and messages as the `path` of [Create a file](#create-a-file): absolute, below `/workspace` and not the root itself, at most 4,096 bytes of UTF-8, no empty, `.` or `..` component, no backslash, NUL, CR or LF. A missing `path` returns 400 `Missing required parameter: 'path'.` with `param: "path"`; a repeated one returns the shared duplicate-field error |
-| `If-None-Match` | Optional. A strong ETag from an earlier response |
+| `If-None-Match` | Optional. An ETag from an earlier response, sent unchanged |
 | Other | Unknown query keys are ignored. `Range` is not supported; `HEAD` and other methods return 405 |
 
-A 200 response has `Content-Type: application/octet-stream`, `Content-Length`, `ETag`, `Content-Disposition: attachment` with the final path component, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The ETag is an opaque strong validator of at most 64 printable characters inside its quotes; callers compare it and never parse it. It stays the same while the file is unchanged and changes when the file is overwritten, truncated or replaced. When `If-None-Match` equals the current ETag the response is 304 with no body, `ETag` and `Cache-Control: no-store`.
+A 200 response has `Content-Type: application/octet-stream`, `Content-Length`, `ETag`, `Content-Disposition: attachment` with the final path component, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The ETag is an opaque validator of at most 64 printable characters inside its quotes, either strong or weak (`W/` prefix); callers compare it and never parse it. It stays the same while the file is unchanged. A strong ETag changes whenever the file's bytes change, including through truncation or replacement. When `If-None-Match` equals the current ETag the response is 304 with no body, `ETag` and `Cache-Control: no-store`.
 
 How Core reads depends on whether the Environment's Runtime connection selected the [workspace read range extension](../../docs/runtime-protocol.md#workspace-read-range-extension):
 
 | Connection | Files served | ETag and `Last-Modified` | Change during the read |
 | --- | --- | --- | --- |
-| Selected the extension | Up to 200 MiB, read in 1 MiB windows | ETag from the file's size, modification time, device and inode; `Last-Modified` is the modification time. A 304 check reads one byte. A write that keeps the size and restores the modification time of the same file keeps the ETag | Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it |
+| Selected the extension | Up to 200 MiB, read in 1 MiB windows | ETag from the file's size, modification time, status change time, device and inode; `Last-Modified` is the modification time. A 304 check reads one byte. The ETag is strong when the Runtime reports a status change time (Linux and macOS). A Windows Runtime reports none: the ETag is weak, and a write that keeps the size and restores the modification time keeps it | Every window must report the identity of the first. Otherwise Core closes the connection, and the body is shorter than `Content-Length`; discard it. A write that keeps the identity of a weak ETag is not detected |
 | Without the extension | Up to 1 MiB, read at once after a directory read confirms that no parent is a symbolic link | ETag from the SHA-256 of the content; no `Last-Modified`. A 304 check reads the content | Not detected within the single read |
 
 The two ETag forms never compare equal.

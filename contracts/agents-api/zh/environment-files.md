@@ -1,7 +1,7 @@
 ---
 title: "Environment 文件与 Artifact"
 source: contracts/agents-api/environment-files.md
-source_hash: 260735bad71cdcce93fb4a1e76c3c55c37f7bb340ad9b221f80b411e0291819d
+source_hash: c5060c9d38b7ec7e9bec7ad6f7b2cb8198c9c1aac3a2ae01e8778c5ece8d5806
 ---
 
 Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件；Core 扩展 `/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
@@ -54,16 +54,16 @@ Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/en
 | 请求 | 规则 |
 | --- | --- |
 | `path` | 必填且只出现一次。规则与消息同[创建文件](#create-a-file)的 `path`：绝对路径、位于 `/workspace` 之下且不是根本身、至多 4,096 字节 UTF-8、不含空、`.` 或 `..` 组件、不含反斜杠、NUL、CR 或 LF。缺少 `path` 返回 400 `Missing required parameter: 'path'.`，带 `param: "path"`；重复时返回共享的重复字段错误 |
-| `If-None-Match` | 可选。之前响应中的强 ETag |
+| `If-None-Match` | 可选。之前响应中的 ETag，原样发送 |
 | 其他 | 忽略未知查询键。不支持 `Range`；`HEAD` 和其他方法返回 405 |
 
-200 响应带 `Content-Type: application/octet-stream`、`Content-Length`、`ETag`、带最后一段路径的 `Content-Disposition: attachment`、`Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。ETag 是不透明的强校验值，引号内至多 64 个可打印字符；调用方只比较、不解析。文件不变时它保持不变，文件被覆盖、截断或替换后它会变化。`If-None-Match` 等于当前 ETag 时返回 304，无正文，带 `ETag` 和 `Cache-Control: no-store`。
+200 响应带 `Content-Type: application/octet-stream`、`Content-Length`、`ETag`、带最后一段路径的 `Content-Disposition: attachment`、`Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`。ETag 是不透明的校验值，引号内至多 64 个可打印字符，可能是强 ETag 或弱 ETag（`W/` 前缀）；调用方只比较、不解析。文件不变时它保持不变。文件字节发生任何变化（包括截断或替换）时，强 ETag 都会变化。`If-None-Match` 等于当前 ETag 时返回 304，无正文，带 `ETag` 和 `Cache-Control: no-store`。
 
 Core 的读取方式取决于 Environment 的 Runtime 连接是否选择了[工作区读取 range 扩展](../../../docs/zh/runtime-protocol.md#workspace-read-range-extension)：
 
 | 连接 | 可读文件 | ETag 与 `Last-Modified` | 读取期间文件变化 |
 | --- | --- | --- | --- |
-| 已选择扩展 | 至多 200 MiB，按 1 MiB 窗口读取 | ETag 由文件大小、修改时间、设备和 inode 得出；`Last-Modified` 为修改时间。304 检查读取 1 字节。保持大小并恢复同一文件修改时间的写入不改变 ETag | 每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃 |
+| 已选择扩展 | 至多 200 MiB，按 1 MiB 窗口读取 | ETag 由文件大小、修改时间、状态变更时间、设备和 inode 得出；`Last-Modified` 为修改时间。304 检查读取 1 字节。Runtime 报告状态变更时间时（Linux 和 macOS）ETag 为强 ETag。Windows Runtime 不报告该时间：ETag 为弱 ETag，保持大小并恢复修改时间的写入不改变它 | 每个窗口的身份必须与第一个窗口相同。否则 Core 关闭连接，正文短于 `Content-Length`；应丢弃。保持弱 ETag 身份不变的写入不会被检测到 |
 | 未选择扩展 | 至多 1 MiB，在目录读取确认没有任一父级为符号链接后一次读取 | ETag 由内容的 SHA-256 得出；无 `Last-Modified`。304 检查读取内容 | 单次读取内不检测 |
 
 两种 ETag 形式永不相等。
