@@ -32,7 +32,8 @@ var (
 // ignored and a repeated supported key uses the Beta duplicate-field error.
 // Unlike the shared lists, which drop malformed pairs, it rejects malformed
 // query encoding.
-func readEnvironmentFileQuery(w http.ResponseWriter, r *http.Request, environment sessions.Environment) (environmentFileOptions, bool) {
+// The token binding names resource, so a token of one listing never pages another.
+func readEnvironmentFileQuery(w http.ResponseWriter, r *http.Request, environment sessions.Environment, resource string) (environmentFileOptions, bool) {
 	var options environmentFileOptions
 	// Malformed query encoding remains a local rejection; no official sample exists.
 	q, err := url.ParseQuery(r.URL.RawQuery)
@@ -69,7 +70,7 @@ func readEnvironmentFileQuery(w http.ResponseWriter, r *http.Request, environmen
 	if directory != root {
 		options.relativeDirectory = strings.TrimPrefix(directory, root+"/")
 	}
-	options.binding = environmentFilesDigest([]any{tenantID(r), environment.ID, directory, options.limit, options.ascending})
+	options.binding = environmentFilesDigest([]any{resource, tenantID(r), environment.ID, directory, options.limit, options.ascending})
 	if token, exists := q["page"]; exists {
 		cursor, err := decodeEnvironmentFileCursor(token[0], options.binding)
 		if err != nil {

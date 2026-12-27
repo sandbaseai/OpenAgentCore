@@ -108,6 +108,8 @@ func (h *Handler) routes() *chi.Mux {
 		r.Post("/agents/environments/{environment_id}/files", h.createEnvironmentFile)
 		r.Get("/agents/environments/{environment_id}/files/content", h.environmentFileContent)
 		r.Head("/agents/environments/{environment_id}/files/content", methodNotAllowed)
+		r.Get("/agents/environments/{environment_id}/files/entries", h.listEnvironmentEntries)
+		r.Head("/agents/environments/{environment_id}/files/entries", methodNotAllowed)
 		r.Post("/agents/sessions", h.createSession)
 		r.Get("/agents/sessions", h.listSessions)
 		r.Get("/agents/sessions/{session_id}", h.getSession)

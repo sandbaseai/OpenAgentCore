@@ -1,10 +1,10 @@
 ---
 title: "Environment 文件与 Artifact"
 source: contracts/agents-api/environment-files.md
-source_hash: bb33994e8b34ce05e041de1254a0fea845172ff15ab777b524d3a0c70c0a280e
+source_hash: eccda971ba240109b933944de0e0b477dc6f2a15bbcf97623e04c86b99df9d6d
 ---
 
-Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件；Core 扩展 `/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
+Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件。Core 扩展 `/agents/environments/{environment_id}/files/entries` 列出一个目录中的文件和子目录，`/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
 
 路由遵循 [upstream.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream.json) 中固定版本 SDK：[Environment files 资源](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/resources/beta/agents/environments/files.py)、[列表参数](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/file_list_params.py)、[EnvironmentFile](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/environment_file.py) 和 [TokenPage](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/pagination.py)。要求 `OpenAI-Beta: agents=v1` 头。
 
@@ -46,6 +46,18 @@ Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/en
 | 重复 `path`、`limit`、`order` 或 `page` | 共享重复字段错误（[列表规则](wire-semantics.md)） |
 
 未知查询键忽略。每个键显式空值均无效。`%GG` 或 `;` 分隔符等格式错误查询编码返回 400 `invalid_request`。
+
+## 列出目录项 {#list-directory-entries}
+
+`GET /agents/environments/{environment_id}/files/entries` 是 OpenAgentCore 扩展；固定版本 SDK 只列出普通文件。它列出单个目录直接包含的普通文件和目录，不递归，调用方可以逐个目录遍历工作区。任何已连接的 Runtime 都可用。
+
+参数、排序、分页、查询错误、1,024 个条目的上限以及 Environment 相关错误与[列出文件](#list-files)相同。一个路由的 `page` token 在另一个路由上无效。
+
+响应为 `{"object": "page", "data": [...], "next": …, "has_more": …}`。每个条目包含 `environment_id`、`object: "agent.environment.entry"`、绝对 `path` 和 `type`：普通文件为 `file`，带 `size_bytes`；目录为 `directory`，不带 `size_bytes`。
+
+- 符号链接、FIFO、socket 和设备被排除，绝不跟随、打开或解析。因此指向目录的链接绝不会作为目录列出。
+- `path` 不存在、指向普通文件或经过符号链接时返回空页。
+- token 签发后目录中被列出的条目（名称、类型或文件大小）或请求参数改变时，token 被拒绝。
 
 ## 读取文件内容 {#read-file-content}
 
