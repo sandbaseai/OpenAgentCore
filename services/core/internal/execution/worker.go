@@ -31,10 +31,10 @@ type Worker struct {
 	// work and returns from Run once its admitted work has finished.
 	draining  chan struct{}
 	drainOnce sync.Once
-	// initializing counts the Environment initializations in progress;
-	// initializationMu orders it with the draining check.
-	initializationMu sync.Mutex
-	initializing     int
+	// admissionMu orders every start of work, and the count of Environment
+	// initializations in progress, with Drain.
+	admissionMu  sync.Mutex
+	initializing int
 }
 
 // StartWorker takes over owner.Lease from the moment it is called: a failed
@@ -159,6 +159,8 @@ func (w *Worker) CreateSession(ctx context.Context, tenant string, input session
 // it already admitted has finished. Queued work stays for the next execution
 // owner. Cancelling Run's context still interrupts the admitted work.
 func (w *Worker) Drain() {
+	w.admissionMu.Lock()
+	defer w.admissionMu.Unlock()
 	w.drainOnce.Do(func() { close(w.draining) })
 }
 
@@ -171,27 +173,39 @@ func (w *Worker) isDraining() bool {
 	}
 }
 
+// beginAdmission holds the admission lock unless the Worker drains, so work
+// started before endAdmission is admitted before Drain returns.
+func (w *Worker) beginAdmission() bool {
+	w.admissionMu.Lock()
+	if w.isDraining() {
+		w.admissionMu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (w *Worker) endAdmission() { w.admissionMu.Unlock() }
+
 // admitInitialization reserves an Environment initialization unless the
 // Worker drains; releaseInitialization returns it.
 func (w *Worker) admitInitialization() bool {
-	w.initializationMu.Lock()
-	defer w.initializationMu.Unlock()
-	if w.isDraining() {
+	if !w.beginAdmission() {
 		return false
 	}
 	w.initializing++
+	w.endAdmission()
 	return true
 }
 
 func (w *Worker) releaseInitialization() {
-	w.initializationMu.Lock()
+	w.admissionMu.Lock()
 	w.initializing--
-	w.initializationMu.Unlock()
+	w.admissionMu.Unlock()
 }
 
 func (w *Worker) initializations() int {
-	w.initializationMu.Lock()
-	defer w.initializationMu.Unlock()
+	w.admissionMu.Lock()
+	defer w.admissionMu.Unlock()
 	return w.initializing
 }
 
@@ -259,7 +273,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 		case err := <-lifecycleDone:
 			return err
 		case request := <-w.fileWrites:
-			if w.isDraining() || request.ctx.Err() != nil || active[request.environment.SessionID] || len(active) == w.executionConcurrency() {
+			if request.ctx.Err() != nil || active[request.environment.SessionID] || len(active) == w.executionConcurrency() || !w.beginAdmission() {
 				request.result <- fileWriteResult{err: ErrExecutionUnavailable}
 				continue
 			}
@@ -270,6 +284,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 				defer running.Done()
 				writesCompleted <- writeCompletion{request: request, result: w.runFileWrite(ctx, request)}
 			}()
+			w.endAdmission()
 			continue
 		case write := <-writesCompleted:
 			delete(active, write.request.environment.SessionID)
@@ -284,7 +299,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 				request.reply(directoryReadResult{err: ErrEnvironmentFileBusy})
 				continue
 			}
-			if w.isDraining() || request.ctx.Err() != nil || reads == w.executionConcurrency() || (!active[request.environment.SessionID] && len(active) == w.executionConcurrency()) {
+			if request.ctx.Err() != nil || reads == w.executionConcurrency() || (!active[request.environment.SessionID] && len(active) == w.executionConcurrency()) || !w.beginAdmission() {
 				request.reply(directoryReadResult{err: ErrExecutionUnavailable})
 				continue
 			}
@@ -307,6 +322,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 				}
 				readsCompleted <- readCompletion{id: id, request: request, result: result}
 			}()
+			w.endAdmission()
 			continue
 		case read := <-readsCompleted:
 			reads--
@@ -382,6 +398,17 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 		}
 		w.observeSchedulerPoll(len(work), nil)
 		rescanOnCompletion = rescanOnCompletion && (len(active) > len(work) || len(active) == w.executionConcurrency())
+		if len(work) == 0 {
+			continue
+		}
+		if !w.beginAdmission() {
+			// Drain began during the selection: the work stays queued.
+			for _, item := range work {
+				delete(active, item.SessionID)
+			}
+			w.observeSlots(len(active))
+			continue
+		}
 		for _, item := range work {
 			running.Add(1)
 			go func() {
@@ -396,6 +423,7 @@ func (w *Worker) Run(ctx context.Context) (runErr error) {
 				completed <- completion{id: item.SessionID, err: err}
 			}()
 		}
+		w.endAdmission()
 	}
 }
 
