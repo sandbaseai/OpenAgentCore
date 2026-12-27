@@ -52,7 +52,7 @@ func exporterRouterWithFile(t *testing.T, program string, fileBytes int) (*Route
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = f.Truncate(201 << 20); err != nil {
+		if err = f.Truncate(proto.WorkspaceExportFileBytes + 1); err != nil {
 			t.Fatal(err)
 		}
 		f.Close()
@@ -227,7 +227,7 @@ func TestWorkspaceExportFailureAfterBytesCannotComplete(t *testing.T) {
 	for {
 		p := readExport(t, s)
 		if p.Outcome == "failed" {
-			if offset == 0 || len(p.Data) != 0 || p.ErrorCode != "export_failed" {
+			if offset == 0 || len(p.Data) != 0 || p.ErrorCode != proto.WorkspaceExportTooLarge {
 				t.Fatal("no prefix before failure")
 			}
 			break

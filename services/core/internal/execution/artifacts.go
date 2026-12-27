@@ -46,8 +46,14 @@ func (d *Dispatcher) captureCompletedArtifacts(ctx context.Context, peer *runtim
 	}
 	// Do not expose native diagnostics or publish partial output after a failed capture.
 	result.ErrorCode = "artifact_capture_failed"
-	if errors.Is(err, sessions.ErrUnappliedInputs) {
+	switch {
+	case errors.Is(err, sessions.ErrArtifactTooLarge), errors.Is(err, runtimegateway.ErrWorkspaceExportTooLarge):
+		result.ErrorCode = "artifact_too_large"
+	case errors.Is(err, sessions.ErrUnappliedInputs):
 		result.ErrorCode = "input_not_applied"
+	case errors.Is(ctx.Err(), context.Canceled):
+		// The Worker stopped during the capture; the outputs were never judged.
+		result.ErrorCode = "execution_interrupted"
 	}
 	status = sessions.TurnFailed
 	check, stop := context.WithTimeout(context.Background(), 5*time.Second)

@@ -12,8 +12,16 @@ const (
 	// A result payload carries the chunk in standard Base64 (4/3) plus bounded
 	// JSON fields, well inside the 4 MiB inbound transport frame.
 	WorkspaceExportMaxFrameBytes = 1536 << 10
-	// The archive allowance includes bounded headers and padding above 500 MiB of files.
-	WorkspaceExportMaxBytes int64 = 528 << 20
+	// WorkspaceExportFileBytes bounds one exported file, and
+	// WorkspaceExportFilesBytes all files of one export. Exceeding either
+	// fails the export with WorkspaceExportTooLarge.
+	WorkspaceExportFileBytes  int64 = 500 << 20
+	WorkspaceExportFilesBytes int64 = 500 << 20
+	// The archive allowance includes bounded headers and padding above the files.
+	WorkspaceExportMaxBytes int64 = WorkspaceExportFilesBytes + 28<<20
+	// WorkspaceExportTooLarge is the failed result's error code when an output
+	// file or the export's files exceed their bound.
+	WorkspaceExportTooLarge = "export_too_large"
 )
 
 type WorkspaceExportPayload struct {
