@@ -11,9 +11,10 @@ import (
 )
 
 type workspaceExport struct {
-	id       string
-	requests chan proto.WorkspaceExportPayload
-	cancel   context.CancelFunc
+	id          string
+	requests    chan proto.WorkspaceExportPayload
+	preparation *preparationState
+	cancel      context.CancelFunc
 }
 
 func (r *Router) handleWorkspaceExport(ctx context.Context, env proto.Envelope) error {
@@ -53,9 +54,16 @@ func (r *Router) handleWorkspaceExport(ctx context.Context, env proto.Envelope) 
 		r.mu.Unlock()
 		return r.sendWorkspaceExport(ctx, env.ID, proto.WorkspaceExportResultPayload{Outcome: "rejected", ErrorCode: "resource_unavailable"})
 	}
+	// A live export owns its preparation until it settles, so the preparation
+	// expiry cannot end an export within its budget. An expired timer cannot
+	// be reclaimed: its callback may already be waiting for this lock.
+	if p.timer != nil && !p.timer.Stop() {
+		r.mu.Unlock()
+		return r.sendWorkspaceExport(ctx, env.ID, proto.WorkspaceExportResultPayload{Outcome: "rejected", ErrorCode: "resource_unavailable"})
+	}
 	owner, stop := r.shutdownContext(p.ctx)
 	owner, cancel := context.WithTimeout(owner, proto.WorkspaceExportTimeout)
-	u = &workspaceExport{id: env.ID, requests: make(chan proto.WorkspaceExportPayload, 1), cancel: func() { cancel(); stop() }}
+	u = &workspaceExport{id: env.ID, preparation: p, requests: make(chan proto.WorkspaceExportPayload, 1), cancel: func() { cancel(); stop() }}
 	u.requests <- request
 	r.workspaceExport = u
 	r.shutdownWG.Add(1)
@@ -80,6 +88,11 @@ func (r *Router) runWorkspaceExport(ctx context.Context, u *workspaceExport) {
 		r.mu.Lock()
 		if r.workspaceExport == u {
 			r.workspaceExport = nil
+		}
+		p := u.preparation
+		if p != nil && p.timer != nil && p.ctx.Err() == nil && p.owns && p.status.State == "ready" {
+			// Resume the original idle deadline; export never renews an idle handle.
+			p.timer.Reset(max(0, time.Until(p.deadline)))
 		}
 		r.mu.Unlock()
 	}()
