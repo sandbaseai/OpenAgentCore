@@ -40,6 +40,10 @@ func (w *Worker) runEnvironmentInitializations(ctx context.Context) error {
 		case <-announced:
 		case <-ticker.C:
 		}
+		if w.isDraining() {
+			// The next execution owner claims the remaining initializations.
+			continue
+		}
 		rows, err := w.dispatcher.SessionsReader.ListEnvironmentInitializations(ctx, cursor)
 		if err != nil {
 			return err
@@ -68,7 +72,11 @@ func (w *Worker) runEnvironmentInitializations(ctx context.Context) error {
 				}
 				return err
 			}
+			if !w.admitInitialization() {
+				continue
+			}
 			if err := w.dispatcher.sessionExecution.ClaimEnvironmentInitialization(ctx, owner); err != nil {
+				w.releaseInitialization()
 				if errors.Is(err, sessions.ErrNotFound) || errors.Is(err, sessions.ErrTurnConflict) {
 					continue
 				}
@@ -78,6 +86,7 @@ func (w *Worker) runEnvironmentInitializations(ctx context.Context) error {
 			running.Add(1)
 			go func(owner sessions.EnvironmentInitialization) {
 				defer running.Done()
+				defer w.releaseInitialization()
 				w.initializeEnvironment(ctx, owner)
 				done <- owner.EnvironmentID
 			}(owner)
