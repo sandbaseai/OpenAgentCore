@@ -1,7 +1,7 @@
 ---
 title: "运维"
 source: docs/getting-started/operations.md
-source_hash: e3e28c2904453b38465e84d955e45ffae533b202f1ce0b88bc18c4c3efe6a773
+source_hash: 11791632d16512b58777a11a42e79c251f9c8b80775513514050b0518bd7fb81
 ---
 
 Core 安装运维人员的日常任务：`oac` 命令、服务健康状态、Core 密钥、备份和卸载。节点有[专门的指南](./nodes.md)，[故障排查](./troubleshooting.md)列出了安装程序和访问方面的提示信息。设置见[配置参考](../configuration.md)。
@@ -62,6 +62,8 @@ docker compose -f "$HOME/.oac/core/compose.yaml" logs --timestamps init
 docker compose -f ~/.oac/core/compose.yaml stop
 docker compose -f ~/.oac/core/compose.yaml start
 ```
+
+正在停止的 Core 会排空执行：不再启动新的 Turn、Environment 初始化、文件写入或目录读取，并最多等待 60 秒让运行中的工作完成。期间提交的输入保留在队列中，由重启后的 Core 执行；仍在等待输入开始的请求收到 `execution_unavailable`。到期时仍在运行的 Turn 以 `execution_interrupted` 失败。Compose 文件和 Kubernetes 部署为此给 Core 120 秒的停止宽限期；更短的宽限期会截断排空。
 
 停止 Core 不会停止节点或沙箱。节点服务、microVM 和 Docker 容器继续运行；停止不是回收计算资源的方法。Core 重启不会透明地继续被中断的原生工具调用。重连后查询同一 Session；不要创建新 Session 来重放结果不确定的工作。Session 事件流仅提供实时事件；通过读取 Session、Turn 和 Items 恢复。
 

@@ -47,6 +47,8 @@ services:
     restart: unless-stopped
     read_only: true
     init: true
+    # Core drains running Turns for 60 seconds before it stops.
+    stop_grace_period: 120s
     tmpfs: [/tmp:mode=1777]
     security_opt: [no-new-privileges:true]
     depends_on:

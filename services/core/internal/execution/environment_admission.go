@@ -118,6 +118,10 @@ func (w *Worker) submitEnvironmentInputs(ctx context.Context, session sessions.S
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-w.draining:
+			// A draining Worker admits nothing; the reservation stays pending
+			// for the next execution owner until its deadline.
+			return nil, ErrExecutionUnavailable
 		case <-ticker.C:
 		case <-changed:
 		}
