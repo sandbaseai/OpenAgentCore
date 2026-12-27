@@ -15,7 +15,7 @@ import (
 var Declaration = harnessconfig.Declaration{
 	Kind:   "codex",
 	Label:  "Codex",
-	Native: harnessconfig.NativePackage{Component: "codex", Version: "0.153.4"},
+	Native: harnessconfig.NativePackage{Component: "codex", Version: "0.180.0"},
 	Configuration: harnessconfig.Configuration{AcceptsProviderHeaders: true,
 		// context_window maps to model_context_window; Codex has no native
 		// max_output_tokens setting.

@@ -1,7 +1,7 @@
 ---
 title: "OpenAI 兼容性"
 source: contracts/agents-api/index.md
-source_hash: 443c440831c016cfbf717d197dac066083764641525f80868291d8be584a7975
+source_hash: e54e053fc545ab850b3fe8981af16c71e319c9eb5e77c74e47176df2262518c1
 ---
 
 Core 实现下方固定版本的 OpenAI Agents API。本台账列出各项资源的覆盖情况、相对于官方服务的所有差异以及已知缺口。
@@ -253,4 +253,4 @@ Core 自身字段位于 `x_agents_core` 中（[Core extensions](../../../docs/zh
 
 ## Model header qualification
 
-[模型请求 Header 协议](./model-execution.md#model-request-headers) 通过原生客户端配置传递非敏感元数据。可选的 synthetic HTTP 捕获测试覆盖固定版本 Codex 0.153.4、Claude SDK 0.3.269 和 MiniMax Chat Completions 的重试、工具续调、同一 executor/query 内的多条消息，以及关闭后恢复。Claude 的 Go 准备阶段测试验证冻结 Header 投影、workspace 允许项及旧环境值清除；原生 SDK 捕获同时确认模型请求传递与 Bash 可读性。这里不构成工具保密边界。MiniMax Anthropic 捕获测试覆盖重试、executor 复用与关闭后恢复；Responses 传输有配置测试和源码证据，尚未完成原生 HTTP 捕获。这些测试使用模拟响应，不代表真实模型服务或已部署 Runtime 的验收。
+[模型请求 Header 协议](./model-execution.md#model-request-headers) 通过原生客户端配置传递非敏感元数据。可选的 synthetic HTTP 捕获测试覆盖固定版本 Codex 0.180.0、Claude SDK 0.3.358 和 MiniMax Chat Completions 的重试、工具续调、同一 executor/query 内的多条消息，以及关闭后恢复。Claude 的 Go 准备阶段测试验证冻结 Header 投影、workspace 允许项及旧环境值清除；原生 SDK 捕获同时确认模型请求传递与 Bash 可读性。这里不构成工具保密边界。MiniMax Anthropic 捕获测试覆盖重试、executor 复用与关闭后恢复；Responses 传输有配置测试和源码证据，尚未完成原生 HTTP 捕获。这些测试使用模拟响应，不代表真实模型服务或已部署 Runtime 的验收。

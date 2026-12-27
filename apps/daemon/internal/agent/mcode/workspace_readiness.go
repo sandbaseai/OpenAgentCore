@@ -40,7 +40,7 @@ func ValidateWorkspaceReadiness(raw []byte) error {
 		Protocol       int `json:"protocol"`
 		Native, Source string
 	}
-	if len(raw) > 4096 || json.Unmarshal(raw, &info) != nil || info.Protocol != 3 || info.Native != SupportedVersion || info.Source != "33b259bbbeb1c16433390869938191d09bdb0680" {
+	if len(raw) > 4096 || json.Unmarshal(raw, &info) != nil || info.Protocol != 3 || info.Native != SupportedVersion || info.Source != "bafeb38276f881d152fbb17848f81f3b063cdc9a" {
 		return fmt.Errorf("mcode: workspace companion check failed")
 	}
 	return nil

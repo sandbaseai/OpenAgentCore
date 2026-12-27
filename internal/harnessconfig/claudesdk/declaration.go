@@ -19,7 +19,7 @@ import (
 var Declaration = harnessconfig.Declaration{
 	Kind:   "claude_sdk",
 	Label:  "Claude Code",
-	Native: harnessconfig.NativePackage{Component: "claude", Version: "0.3.269"},
+	Native: harnessconfig.NativePackage{Component: "claude", Version: "0.3.358"},
 	Configuration: harnessconfig.Configuration{AcceptsProviderHeaders: true,
 		ValidateNativeConfig: validateNativeConfig,
 		Providers:            []harnessconfig.Provider{{Protocol: "anthropic"}},

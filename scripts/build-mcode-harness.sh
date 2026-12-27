@@ -32,7 +32,7 @@ if [[ -f "$source/.cache/artifacts/code-0.3.11.tgz" ]]; then
   cp "$source/.cache/artifacts/code-0.3.11.tgz" "$context/upstream/.cache/artifacts/"
 fi
 printf '%s\n' "$revision" > "$context/upstream/.oac-source-revision"
-test "$(node "$native/cli.js" --version)" = 0.4.12
+test "$(node "$native/cli.js" --version)" = 0.8.5
 (
   MCODE_SOURCE="$context/upstream" node "$package/patch-native.mjs"
   cd "$context/upstream"

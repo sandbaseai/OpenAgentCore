@@ -52,10 +52,10 @@ func TestVersionObservationWaitsForExit(t *testing.T) {
 		name, script          string
 		wantOutput, wantError bool
 	}{
-		{"success", "printf 'codex-cli 0.153.4\\n'; sleep 0.04", true, false},
-		{"late_failure", "printf 'codex-cli 0.153.4\\n'; sleep 0.04; echo private-secret >&2; exit 7", true, true},
+		{"success", "printf 'codex-cli 0.180.0\\n'; sleep 0.04", true, false},
+		{"late_failure", "printf 'codex-cli 0.180.0\\n'; sleep 0.04; echo private-secret >&2; exit 7", true, true},
 		{"empty", "echo private-secret >&2", false, true},
-		{"cancel_after_output", "printf 'codex-cli 0.153.4\\n'; exec sleep 10", true, true},
+		{"cancel_after_output", "printf 'codex-cli 0.180.0\\n'; exec sleep 10", true, true},
 		{"spawn_failure", "", false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -64,7 +64,7 @@ func TestVersionObservationWaitsForExit(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "output-written")
 			content := "#!/bin/sh\n" + test.script + "\n"
 			if test.name == "cancel_after_output" {
-				content = "#!/bin/sh\nprintf 'codex-cli 0.153.4\\n'; touch '" + marker + "'; exec sleep 10\n"
+				content = "#!/bin/sh\nprintf 'codex-cli 0.180.0\\n'; touch '" + marker + "'; exec sleep 10\n"
 			}
 			if test.name == "spawn_failure" {
 				content = "#!/missing-interpreter\n"

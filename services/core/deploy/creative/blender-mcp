@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export BLENDER_MCP_POLICY_FILE=/opt/oac-creative/blender-policy.json
+exec /opt/oac-creative/mcp/bin/blender-mcp-server "$@"

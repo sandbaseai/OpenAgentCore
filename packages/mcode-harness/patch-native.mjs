@@ -20,17 +20,17 @@ source = "import { enforceSubagentAdmission } from './oac-subagent-admission.mjs
 writeFileSync(target, source);
 const acpPath = join(root, 'packages/tui/src/acp/agent.ts');
 const acp = readFileSync(acpPath, 'utf8');
-const marker = "      _meta: {\n        'minimax-code/extensions': {";
+const marker = "      _meta: {\n        'minimax-code/profile': profileLabel,";
 if (acp.split(marker).length !== 2) throw new Error('Pinned native ACP initialization changed');
-writeFileSync(acpPath, acp.replace(marker, "      _meta: {\n        'oac/subagents': { version: 2, backgroundBash: process.env.OAC_RUNTIME_MCODE_BACKGROUND_BASH !== 'off', maxConcurrent: Number(process.env.OAC_RUNTIME_MCODE_MAX_SUBAGENTS ?? 0) },\n        'minimax-code/extensions': {"));
+writeFileSync(acpPath, acp.replace(marker, "      _meta: {\n        'oac/subagents': { version: 2, backgroundBash: process.env.OAC_RUNTIME_MCODE_BACKGROUND_BASH !== 'off', maxConcurrent: Number(process.env.OAC_RUNTIME_MCODE_MAX_SUBAGENTS ?? 0) },\n        'minimax-code/profile': profileLabel,"));
 // Background bash outlives the Turn. With the adapter's switch set, bash runs in the foreground only;
 // task_output stays admitted, so Subagent results remain readable.
-const executorPath = join(root, 'packages/local-runtime-v2/src/service/turn-system/agent-host/execution/executor.ts');
+const executorPath = join(root, 'packages/harness/src/agent-host/execution/executor.ts');
 const executor = readFileSync(executorPath, 'utf8');
 const context = "    const toolContext = {\n      ...toolResolution.context,";
-const promotion = "      allowBashAutoPromotion: canConsumeBackgroundBashOutput,\n      canConsumeBackgroundBashOutput,\n";
+const promotion = "      allowBashAutoPromotion: canConsumeNativeTaskOutput,\n      canConsumeBackgroundBashOutput: canConsumeNativeTaskOutput,\n";
 if (executor.split(context).length !== 2 || executor.split(promotion).length !== 2) throw new Error('Pinned native background bash gate changed');
-writeFileSync(executorPath, executor.replace(context, "    const backgroundBash =\n      canConsumeBackgroundBashOutput && process.env.OAC_RUNTIME_MCODE_BACKGROUND_BASH !== 'off';\n" + context)
+writeFileSync(executorPath, executor.replace(context, "    const backgroundBash =\n      canConsumeNativeTaskOutput && process.env.OAC_RUNTIME_MCODE_BACKGROUND_BASH !== 'off';\n" + context)
   .replace(promotion, "      allowBashAutoPromotion: backgroundBash,\n      canConsumeBackgroundBashOutput: backgroundBash,\n"));
 copyFileSync(join(here, 'native-subagent-admission.mjs'), join(root, 'packages/local-runtime/src/background-task/oac-subagent-admission.mjs'));
 const digest = name => createHash('sha256').update(readFileSync(join(here, name))).digest('hex');

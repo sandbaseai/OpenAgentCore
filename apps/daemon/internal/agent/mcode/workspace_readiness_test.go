@@ -18,7 +18,7 @@ func TestWorkspaceReadinessRejectsOldCleanupContract(t *testing.T) {
 		t.Run(fmt.Sprint(protocol), func(t *testing.T) {
 			dir := t.TempDir()
 			node := filepath.Join(dir, "node")
-			body := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '{\"protocol\":%d,\"native\":\"0.4.12\",\"source\":\"33b259bbbeb1c16433390869938191d09bdb0680\"}'\n", protocol)
+			body := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '{\"protocol\":%d,\"native\":\"0.8.5\",\"source\":\"bafeb38276f881d152fbb17848f81f3b063cdc9a\"}'\n", protocol)
 			if err := os.WriteFile(node, []byte(body), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -32,9 +32,9 @@ func TestWorkspaceReadinessRejectsOldCleanupContract(t *testing.T) {
 
 func TestValidateWorkspaceReadinessRejectsInvalidDescriptors(t *testing.T) {
 	for _, raw := range []string{"", "null", "{", strings.Repeat(" ", 4097),
-		`{"protocol":2,"native":"0.4.12","source":"33b259bbbeb1c16433390869938191d09bdb0680"}`,
-		`{"protocol":3,"native":"0.4.11","source":"33b259bbbeb1c16433390869938191d09bdb0680"}`,
-		`{"protocol":3,"native":"0.4.12","source":"other"}`} {
+		`{"protocol":2,"native":"0.8.5","source":"bafeb38276f881d152fbb17848f81f3b063cdc9a"}`,
+		`{"protocol":3,"native":"0.4.11","source":"bafeb38276f881d152fbb17848f81f3b063cdc9a"}`,
+		`{"protocol":3,"native":"0.8.5","source":"other"}`} {
 		if err := ValidateWorkspaceReadiness([]byte(raw)); err == nil || err.Error() != "mcode: workspace companion check failed" {
 			t.Fatal("invalid descriptor accepted or exposed", err)
 		}

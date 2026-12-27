@@ -23,8 +23,8 @@ func TestNativeModelHeadersEveryTurn(t *testing.T) {
 	if binary == "" {
 		t.Skip("requires pinned Codex binary")
 	}
-	if version, err := exec.Command(binary, "--version").Output(); err != nil || strings.TrimSpace(string(version)) != "codex-cli 0.153.4" {
-		t.Fatal("requires Codex 0.153.4")
+	if version, err := exec.Command(binary, "--version").Output(); err != nil || strings.TrimSpace(string(version)) != "codex-cli 0.180.0" {
+		t.Fatal("requires Codex 0.180.0")
 	}
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

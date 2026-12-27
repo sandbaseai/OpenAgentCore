@@ -15,7 +15,7 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 )
 
-const readyReport = `{"type":"runtime_ready","protocol":3,"node":"22.22.2","sdk":"0.3.269","mcp":"1.30.0","native":"2.1.269 (Claude Code)"}`
+const readyReport = `{"type":"runtime_ready","protocol":3,"node":"22.22.2","sdk":"0.3.358","mcp":"1.30.0","native":"2.1.358 (Claude Code)"}`
 
 func TestRequiredMCPNeedsQualifiedRuntime(t *testing.T) {
 	root := t.TempDir()
@@ -60,7 +60,7 @@ func TestRuntimeReadiness(t *testing.T) {
 			}}
 			result, err := CheckRuntime(context.Background(), config)
 			if mode == "ready" {
-				if err != nil || result.SDK != "0.3.269" || result.Native != "2.1.269 (Claude Code)" {
+				if err != nil || result.SDK != "0.3.358" || result.Native != "2.1.358 (Claude Code)" {
 					t.Fatalf("unexpected readiness: %+v, %v", result, err)
 				}
 			} else if err == nil || strings.Contains(err.Error(), "private-diagnostic") {

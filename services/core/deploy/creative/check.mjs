@@ -29,6 +29,8 @@ const run = (command, args, options = {}) => {
 const executable = path => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
 run('ffmpeg', ['-version']);
 run('ffprobe', ['-version']);
+if (!run('blender', ['--version']).startsWith('Blender 5.2.6')) throw new Error('Unexpected Blender version');
+run('/opt/oac-creative/mcp/bin/python', ['/opt/oac-creative/check_blender.py'], { timeout: 120000 });
 if (!run('fc-match', ['-f', '%{family}', ':lang=zh-cn']).includes('Noto')) throw new Error('CJK font unavailable');
 const probeVideo = (path, width, height) => {
   const media = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', path]));

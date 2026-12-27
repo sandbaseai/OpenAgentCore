@@ -24,8 +24,8 @@ func TestNativeStateIdentitySurvivesExecutorRestart(t *testing.T) {
 		t.Skip("pinned native required")
 	}
 	version, err := exec.Command(binary, "--version").Output()
-	if err != nil || strings.TrimSpace(string(version)) != "codex-cli 0.153.4" {
-		t.Fatal("requires pinned Codex 0.153.4")
+	if err != nil || strings.TrimSpace(string(version)) != "codex-cli 0.180.0" {
+		t.Fatal("requires pinned Codex 0.180.0")
 	}
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

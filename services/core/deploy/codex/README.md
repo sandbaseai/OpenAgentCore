@@ -6,7 +6,7 @@ Native tools run with the daemon user's permissions; the outer sandbox provides 
 
 ## Native pin
 
-The adapter accepts only Codex `0.153.4`: installation and recovery checks require `codex --version` to report `codex-cli 0.153.4` ([`installation.go`](../../../../apps/daemon/internal/agent/codex/installation.go), [`recovery.go`](../../../../apps/daemon/internal/agent/codex/recovery.go)). The Runtime image carries the official Linux amd64 package of that version with its matching `codex-resources`; the [maintainer guide](../../../../docs/maintainers.md#runtime-images-and-helpers) builds it.
+The adapter accepts only Codex `0.180.0`: installation and recovery checks require `codex --version` to report `codex-cli 0.180.0` ([`installation.go`](../../../../apps/daemon/internal/agent/codex/installation.go), [`recovery.go`](../../../../apps/daemon/internal/agent/codex/recovery.go)). The Runtime image carries the official Linux amd64 package of that version with its matching `codex-resources`; the [maintainer guide](../../../../docs/maintainers.md#runtime-images-and-helpers) builds it.
 
 ## Model provider and native state
 
@@ -40,7 +40,7 @@ A selected bearer credential (`mcp_http_bearer_auth`) becomes a fresh daemon-own
 
 A function result counts as applied only when Codex reports a matching live dynamic-tool completion: root thread, Turn and call identity, function, success and ordered content. Writing the JSON-RPC response is not application. The adapter owns pending receipts without holding their lock across I/O or waits; terminal state, cancellation and native loss settle unconfirmed submissions before release, and an uncertain receipt timeout ends that native execution without resending the result. It records native confirmation before any potentially blocking observation publication, so output backpressure cannot turn a known application into an unknown one.
 
-With neutral tool observations, the adapter emits `command_output` fragments carrying the native command identity, filtered to the root thread and Turn. Codex `0.153.4` can miss early process output in both its notifications and its final aggregate; that output is lost, and Core never reconstructs it from model text.
+With neutral tool observations, the adapter emits `command_output` fragments carrying the native command identity, filtered to the root thread and Turn. Codex `0.180.0` can miss early process output in both its notifications and its final aggregate; that output is lost, and Core never reconstructs it from model text.
 
 ## Native failure classification
 
@@ -62,7 +62,7 @@ The adapter classifies a failed Turn only from the exact root terminal Turn's `c
 
 HTTP status 402 normalizes to `provider_billing_unavailable` and is not a retry recommendation. When `codexErrorInfo` is missing, null, or the exact string `other`, the adapter can recognize a single-line native terminal message beginning exactly `unexpected status 402 Payment Required`, followed only by the native colon/comma separator or end of message. It never searches partial assistant text, accumulated outcome text, retry notifications, response-body keywords or unknown structured variants. Known structured variants take precedence. A trailing `, request id: ` UUID is retained as private correlation only; arbitrary identifiers, multiline messages and suffixes are rejected. Terminal logs contain classification, status, bounded correlation and lengths rather than raw native payloads.
 
-Codex `0.153.4` reports a provider HTTP 400 as `other` and puts the provider's error body in the message, such as the rejection of an unknown model name. Every other variant stays unclassified, and so does `other` with any other message, including a plain-text 400 body and the `unexpected status` text Codex writes for provider 401 and 404 responses.
+Codex `0.180.0` reports a provider HTTP 400 as `other` and puts the provider's error body in the message, such as the rejection of an unknown model name. Every other variant stays unclassified, and so does `other` with any other message, including a plain-text 400 body and the `unexpected status` text Codex writes for provider 401 and 404 responses.
 
 ## Runtime image
 
