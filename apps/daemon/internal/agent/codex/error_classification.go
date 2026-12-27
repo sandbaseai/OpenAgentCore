@@ -87,7 +87,7 @@ func nativeRequestID(message string) string {
 	return proto.NormalizeProviderRequestID(id)
 }
 
-// Codex 0.153.4 reports a provider HTTP 400 as "other" and forwards the
+// Codex 0.180.0 reports a provider HTTP 400 as "other" and forwards the
 // response body verbatim; its own "other" failures are prose. A JSON object with
 // an object "error" member is the provider's rejection: a declared code in its
 // own error.code or error.type wins, otherwise it is invalid_request. Prose, such

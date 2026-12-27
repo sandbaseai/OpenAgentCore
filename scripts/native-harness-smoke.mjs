@@ -26,7 +26,7 @@ async function codexSmoke(root) {
   const env = { ...process.env, CODEX_HOME: home };
   delete env.OPENAI_API_KEY; delete env.CODEX_API_KEY;
   const version = spawnSync(binary, ['--version'], { env, encoding: 'utf8', timeout: 15000, maxBuffer: limit });
-  if (version.error || version.status !== 0 || version.stdout.trim() !== 'codex-cli 0.153.4') throw failure('codex_native_version');
+  if (version.error || version.status !== 0 || version.stdout.trim() !== 'codex-cli 0.180.0') throw failure('codex_native_version');
   const child = spawn(binary, ['app-server', '--listen', 'stdio://'], { env, cwd: workspace, stdio: ['pipe', 'pipe', 'pipe'] });
   const closed = new Promise(resolve => child.once('close', resolve));
   let pending;
@@ -66,7 +66,7 @@ async function codexSmoke(root) {
     child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
     const result = await request('thread/start', { cwd: workspace, approvalPolicy: 'never', sandbox: 'danger-full-access', persistExtendedHistory: true });
     if (typeof result?.thread?.id !== 'string' || !result.thread.id) throw failure('codex_thread_identity');
-    return { status: 'passed', version: '0.153.4', initialize: true, thread_start: true };
+    return { status: 'passed', version: '0.180.0', initialize: true, thread_start: true };
   } finally {
     child.stdin.end();
     if (await Promise.race([closed.then(() => true), delay(5000).then(() => false)]) === false) {
@@ -81,14 +81,14 @@ async function codexSmoke(root) {
 async function claudeSmoke() {
   const root = resolve(options['--claude-runtime'] ?? 'packages/claude-sdk-adapter');
   const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-  if (manifest.dependencies?.['@anthropic-ai/claude-agent-sdk']?.split('(')[0] !== '0.3.269') throw failure('claude_package_version');
+  if (manifest.dependencies?.['@anthropic-ai/claude-agent-sdk']?.split('(')[0] !== '0.3.358') throw failure('claude_package_version');
   const result = spawnSync(process.execPath, [join(root, 'dist', 'runtime_check.js')], {
     cwd: root, encoding: 'utf8', timeout: 20000, maxBuffer: limit,
   });
   if (result.error || result.status !== 0) throw failure('claude_runtime_unavailable');
   let info;
   try { info = JSON.parse(result.stdout); } catch { throw failure('claude_invalid_receipt'); }
-  if (info.type !== 'runtime_ready' || info.sdk !== '0.3.269' || !info.features?.includes('local_runtime_v2')) throw failure('claude_runtime_identity');
+  if (info.type !== 'runtime_ready' || info.sdk !== '0.3.358' || !info.features?.includes('local_runtime_v2')) throw failure('claude_runtime_identity');
   return { status: 'passed', sdk: info.sdk, native: info.native };
 }
 

@@ -14,8 +14,8 @@ import (
 )
 
 func TestNativeSessionRecoveryRequiresPinnedNative(t *testing.T) {
-	for _, version := range []string{"", "codex-cli 0.153.3", "codex-cli 0.153.4", "codex-cli 0.154.0"} {
-		if SupportsNativeSessionRecovery(version) != (version == "codex-cli 0.153.4") {
+	for _, version := range []string{"", "codex-cli 0.179.0", "codex-cli 0.180.0", "codex-cli 0.181.0"} {
+		if SupportsNativeSessionRecovery(version) != (version == "codex-cli 0.180.0") {
 			t.Fatalf("unexpected recovery capability for %q", version)
 		}
 	}

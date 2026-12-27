@@ -15,7 +15,7 @@ import (
 
 type mcpToolIdentity struct{ server, tool string }
 
-// MiniMax 0.4.12 atomically writes these assignments before exposing tools.
+// MiniMax 0.8.5 atomically writes these assignments before exposing tools.
 // Read its exact mapping instead of reversing lossy native name normalization.
 func (s *Session) mcpIdentity(name string) (*mcpToolIdentity, error) {
 	if !strings.HasPrefix(name, "mcp__") {

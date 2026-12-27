@@ -120,7 +120,7 @@ func TestTerminalProviderBillingEnvelope(t *testing.T) {
 	}
 }
 
-// Codex 0.153.4 reports a provider HTTP 400 as "other" with the verbatim body and
+// Codex 0.180.0 reports a provider HTTP 400 as "other" with the verbatim body and
 // repeats it on the error notification stream.
 func TestProviderRejectionClassifiedOnce(t *testing.T) {
 	body := `{"error":{"message":"invalid params, unknown model","code":"invalid_prompt"}}`

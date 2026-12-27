@@ -4,7 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 runtime_root="${OAC_DEV_HOME:-$HOME/.oac}"
 output_dir="${AGENTS_RUNTIME_BUILD_DIR:-$runtime_root/build/codex-runtime}"
-# Extract the official @openai/codex@0.153.4-linux-x64 npm package here.
+# Extract the official @openai/codex@0.180.0-linux-x64 npm package here.
 package_dir="${CODEX_CLI_DIR:?Set CODEX_CLI_DIR to the extracted pinned platform package}"
 for directory in "$runtime_root" "$output_dir" "$package_dir"; do
   if [[ "$directory" != /* ]]; then
@@ -15,7 +15,7 @@ done
 python3 - "$package_dir/package.json" <<'PY'
 import json, sys
 package = json.load(open(sys.argv[1]))
-assert package['name'] == '@openai/codex' and package['version'] == '0.153.4-linux-x64', 'Expected pinned official Linux x64 package'
+assert package['name'] == '@openai/codex' and package['version'] == '0.180.0-linux-x64', 'Expected pinned official Linux x64 package'
 PY
 native_dir="$package_dir/vendor/x86_64-unknown-linux-musl"
 for executable in "$native_dir/bin/codex" "$native_dir/bin/codex-code-mode-host"; do

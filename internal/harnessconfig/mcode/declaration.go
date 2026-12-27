@@ -19,7 +19,7 @@ const FunctionServerLabel = "functions"
 var Declaration = harnessconfig.Declaration{
 	Kind:   "mcode",
 	Label:  "MiniMax Code",
-	Native: harnessconfig.NativePackage{Component: "minimax", Version: "0.4.12"},
+	Native: harnessconfig.NativePackage{Component: "minimax", Version: "0.8.5"},
 	Configuration: harnessconfig.Configuration{AcceptsProviderHeaders: true, Providers: []harnessconfig.Provider{
 		{Protocol: "anthropic"},
 		{Protocol: "responses"},

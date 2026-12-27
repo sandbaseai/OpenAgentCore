@@ -18,7 +18,7 @@ ENV OAC_RUNTIME_CODEX_BIN=/usr/local/bin/codex \
     OAC_RUNTIME_CLAUDE_SDK_ENTRYPOINT=/opt/claude-sdk/dist/main.js
 
 USER 1000:1000
-RUN test "$(codex --version)" = "codex-cli 0.153.4" \
+RUN test "$(codex --version)" = "codex-cli 0.180.0" \
     && node /opt/claude-sdk/dist/runtime_check.js /opt/claude-sdk/dist/main.js \
     && node /opt/mcode-harness/check.mjs \
     && /opt/mcode-harness/native/cli.js --version

@@ -10,7 +10,7 @@ if [[ -e "$release_root" ]]; then
 fi
 mkdir -p "$release_root/codex" "$release_root/mcode-native"
 cd "$release_root/codex"
-npm pack --ignore-scripts --silent @openai/codex@0.153.4-linux-x64 > package-name.txt
+npm pack --ignore-scripts --silent @openai/codex@0.180.0-linux-x64 > package-name.txt
 tar -xzf "$(cat package-name.txt)"
 
 pin="$repo_root/packages/mcode-harness/source.json"

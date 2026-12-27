@@ -33,3 +33,23 @@ Run `oac-creative-check /workspace/outputs/creative-check` inside the prepared e
 The E2B builder detects `/opt/oac-creative/install.sh` in the qualified image and runs its `--system-only` mode after extracting the Runtime payload. This restores Debian libraries and fonts that the `/opt` archive cannot carry, while reusing the same pinned browser and npm files. Use the existing [E2B build command](../e2b/README.md). The output receipt includes `creative_tools`. Build completion does not activate a deployment: select and qualify the immutable template through the existing Sandbox deployment workflow before directing user Sessions to it.
 
 Browser/npm versions are pinned in `package-lock.json`. Debian packages follow the configured Bookworm security repositories; record the image digest and template build for release provenance.
+
+### Blender without a display
+
+The creative profile includes Blender 5.2.6 LTS for Linux x64 and blender-mcp-server 0.5.0.
+Run `blender -b --factory-startup --python-exit-code 1 --python scene.py` for custom bpy scripts.
+For MCP, register `/usr/local/bin/blender-mcp` as a stdio command in the client.
+No server starts at boot. Use headless-capable tools with explicit `"transport":"headless"`.
+Each call starts a fresh process. Pass an absolute `blend_file` to reuse a saved project.
+For example, call `blender_render_still` with:
+
+```json
+{"transport":"headless","engine":"CYCLES","device":"cpu","samples":4,"resolution_x":256,"resolution_y":256,"output_path":"/tmp/preview.png"}
+```
+
+The wrapper disables the desktop bridge, asset downloads and MCP Python execution.
+Outputs are restricted to `/environment/workspace`, `/workspace` and `/tmp`.
+Use 4c8g for scenes that need more memory. Run `oac-creative-check` as the Runtime user
+to verify MCP initialization, tool discovery and a CPU PNG render.
+Refresh the Linux dependency lock in this directory with
+`uv pip compile blender.in --python-version 3.11 --python-platform x86_64-unknown-linux-gnu --only-binary :all: --generate-hashes --no-header -o blender.lock`.

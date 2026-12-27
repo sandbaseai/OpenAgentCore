@@ -1,0 +1,5 @@
+{
+  "transports": ["headless"],
+  "output_roots": ["/tmp", "/environment/workspace", "/workspace"],
+  "allow_network": false
+}

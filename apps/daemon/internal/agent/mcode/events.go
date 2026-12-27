@@ -14,7 +14,7 @@ func decodeComponent(value string) (string, error) { return url.PathUnescape(val
 func (s *Session) handle(frame rpcFrame) error {
 	if len(frame.ID) > 0 {
 		// Harnesses run unattended, so no client method other than the
-		// permission answer is offered. Pinned mcode 0.4.12 maps the ACP
+		// permission answer is offered. Pinned mcode 0.8.5 maps the ACP
 		// cancelled outcome to deny: the tool call is blocked and the Turn
 		// continues.
 		if frame.Method == "session/request_permission" {

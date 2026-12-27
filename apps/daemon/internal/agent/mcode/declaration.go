@@ -23,7 +23,7 @@ func discoverWithCheck(parent context.Context, options agent.DiscoveryOptions, r
 	defer cancel()
 	version, err := check(ctx, "")
 	if err != nil {
-		fmt.Fprintf(options.Stderr, "oac-daemon: mcode unavailable: %v\n  Install: npm install -g @minimax-ai/code@0.4.12\n", err)
+		fmt.Fprintf(options.Stderr, "oac-daemon: mcode unavailable: %v\n  Install: npm install -g @minimax-ai/code@0.8.5\n", err)
 		return agent.Unavailable(result)
 	}
 	result.Available, result.Version = true, version
