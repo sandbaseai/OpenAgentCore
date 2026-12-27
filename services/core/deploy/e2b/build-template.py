@@ -64,7 +64,8 @@ with tempfile.TemporaryDirectory(dir=state) as temporary:
     creative_tools = (tree / 'opt/oac-creative/install.sh').is_file()
     # The creative installer restores the same checksummed release in E2B.
     # Keep the MCP environment and wrapper, which are not part of that release.
-    restore_blender = creative_tools and (tree / 'opt/oac-creative/check_blender.py').is_file()
+    check_blender = creative_tools and (tree / 'opt/oac-creative/check_blender.py').is_file()
+    restore_blender = check_blender and (tree / 'opt/oac-creative/install-blender.sh').is_file()
 
     def include_runtime(member):
         if restore_blender and member.name == 'opt/oac-creative/blender':
@@ -99,7 +100,7 @@ with tempfile.TemporaryDirectory(dir=state) as temporary:
     # Reinstall their system dependencies in E2B using the image's own installer.
     if creative_tools:
         template = template.run_cmd('sh /opt/oac-creative/install.sh --system-only', user='root')
-    if restore_blender:
+    if check_blender:
         template = template.run_cmd('/opt/oac-creative/mcp/bin/python /opt/oac-creative/check_blender.py',
                                     user='runtime')
     result = Template.build(template, name=args.name, cpu_count=cpu_count, memory_mb=memory_mb,

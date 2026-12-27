@@ -21,9 +21,10 @@ from unittest.mock import Mock, patch
 
 class BundlePermissionsTest(unittest.TestCase):
     def test_public_parents_and_runtime_modes_under_both_umasks(self):
-        for mask, creative, profile in itertools.product((0o022, 0o077), (False, True), (None, '2c8g', '4c8g')):
+        for mask, variant, profile in itertools.product((0o022, 0o077), ('base', 'legacy', 'creative'), (None, '2c8g', '4c8g')):
+            creative = variant != 'base'
             expected_cpu, expected_memory = (4 if profile == '4c8g' else 2), (8192 if profile else 2048)
-            with self.subTest(umask=oct(mask), creative=creative), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(umask=oct(mask), variant=variant), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 key = root / 'key'
                 key.write_text('fixture-only')
@@ -39,6 +40,8 @@ class BundlePermissionsTest(unittest.TestCase):
                                          'opt/oac-creative/blender-mcp': 0o755,
                                          'opt/oac-creative/blender': 0o755,
                                          'opt/oac-creative/blender/blender': 0o755})
+                if variant == 'creative':
+                    source_modes['opt/oac-creative/install-blender.sh'] = 0o644
                 image = {'Architecture': 'amd64', 'Os': 'linux', 'Id': 'sha256:fixture',
                          'Config': {'Env': ['OAC_RUNTIME_HOME=/home/runtime/.oac']}}
 
@@ -86,7 +89,7 @@ class BundlePermissionsTest(unittest.TestCase):
                         self.assertEqual(modes[parent], 0o755)
                     for path, mode in source_modes.items():
                         prefix = 'usr/local/' if path.split('/')[0] in ('bin', 'codex-resources') else 'etc/' if path.startswith('codex') else ''
-                        if path in ('opt/oac-creative/blender', 'opt/oac-creative/blender/blender'):
+                        if variant == 'creative' and path in ('opt/oac-creative/blender', 'opt/oac-creative/blender/blender'):
                             self.assertNotIn(path, modes)
                         else:
                             self.assertEqual(modes[prefix + path], mode)
