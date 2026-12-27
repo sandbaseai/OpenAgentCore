@@ -35,9 +35,9 @@ class PublicAPITests(unittest.TestCase):
 
     def test_extension_routes_do_not_change_official_routes(self):
         extensions = [p for p, item in self.public['paths'].items() if item.get('get', {}).get('x-agents-core-extension')]
-        self.assertEqual(sorted(extensions), ['/agents/environments/{environment_id}/files/content'])
+        self.assertEqual(sorted(extensions), ['/agents/environments/{environment_id}/files/content', '/agents/environments/{environment_id}/files/entries'])
         routes = json.loads((generator.CONTRACT / 'upstream-routes.json').read_text())['routes']
-        self.assertTrue(all('/files/content' not in p or not p.startswith('GET /agents/environments') for p in routes))
+        self.assertFalse([p for p in routes if p.startswith('GET /agents/environments') and ('/files/content' in p or '/files/entries' in p)])
         with self.assertRaisesRegex(ValueError, 'cannot replace official path'):
             generator.public_document(self.source, {}, {}, self.pin['beta_header'], {'/agents': {}})
 

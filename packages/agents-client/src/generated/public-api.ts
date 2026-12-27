@@ -332,6 +332,22 @@ export interface EncryptedContentResource {
   encrypted_content: string;
 }
 export const encryptedContentResourceFields = ["type", "encrypted_content"] as const;
+export interface EnvironmentEntry {
+  environment_id: string;
+  object: "agent.environment.entry";
+  path: string;
+  size_bytes?: number;
+  type: "file" | "directory";
+}
+export const environmentEntryFields = ["environment_id", "object", "path", "size_bytes", "type"] as const;
+export const environmentEntryRequired = ["environment_id", "object", "path", "type"] as const;
+export interface EnvironmentEntryList {
+  data: EnvironmentEntry[];
+  has_more: boolean;
+  next: string | null;
+  object: "page";
+}
+export const environmentEntryListFields = ["data", "has_more", "next", "object"] as const;
 export interface EnvironmentFileListResource {
   object: EnvironmentFilePageObjectResource;
   data: EnvironmentFileResource[];

@@ -7,8 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-
-	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
 )
 
 // errEnvironmentFilePage reports every malformed, foreign or stale continuation
@@ -45,21 +43,22 @@ func decodeEnvironmentFileCursor(token, binding string) (environmentFileCursor, 
 	return cursor, nil
 }
 
-func environmentFilePage(files []v1.EnvironmentFile, options environmentFileOptions) (v1.EnvironmentFileList, error) {
-	fingerprint := environmentFilesDigest(files)
+// environmentFilePage returns one page of a sorted listing and the token for
+// the next page, if any. The token fingerprints the complete listing.
+func environmentFilePage[T any](items []T, options environmentFileOptions) ([]T, *string, error) {
+	fingerprint := environmentFilesDigest(items)
 	start := 0
 	if cursor := options.cursor; cursor != nil {
-		if cursor.Fingerprint != fingerprint || cursor.Offset >= len(files) || cursor.Offset%options.limit != 0 {
-			return v1.EnvironmentFileList{}, errEnvironmentFilePage
+		if cursor.Fingerprint != fingerprint || cursor.Offset >= len(items) || cursor.Offset%options.limit != 0 {
+			return nil, nil, errEnvironmentFilePage
 		}
 		start = cursor.Offset
 	}
-	end := min(start+options.limit, len(files))
-	response := v1.EnvironmentFileList{Object: "page", Data: files[start:end]}
-	if end < len(files) {
-		data, _ := json.Marshal(environmentFileCursor{Version: 1, Binding: options.binding, Fingerprint: fingerprint, Offset: end})
-		token := base64.RawURLEncoding.EncodeToString(data)
-		response.Next, response.HasMore = &token, true
+	end := min(start+options.limit, len(items))
+	if end == len(items) {
+		return items[start:end], nil, nil
 	}
-	return response, nil
+	data, _ := json.Marshal(environmentFileCursor{Version: 1, Binding: options.binding, Fingerprint: fingerprint, Offset: end})
+	token := base64.RawURLEncoding.EncodeToString(data)
+	return items[start:end], &token, nil
 }

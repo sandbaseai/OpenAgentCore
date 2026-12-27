@@ -108,6 +108,7 @@ func TestPublicOperationsPreserveOfficialContract(t *testing.T) {
 	// Keep this allowlist exact so another path or method requires review.
 	for _, path := range []string{
 		"/agents/environments/{environment_id}/files/content",
+		"/agents/environments/{environment_id}/files/entries",
 	} {
 		item, ok := published[path].(map[string]any)
 		if !ok {

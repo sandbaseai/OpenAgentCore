@@ -336,7 +336,7 @@ func TestEveryRouteAuthenticatesItsCanonicalPath(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &pinned) != nil || len(pinned.Routes) == 0 {
 		t.Fatal("read pinned routes", err)
 	}
-	pinned.Routes = append(pinned.Routes, "GET /agents/environments/{}/files/content")
+	pinned.Routes = append(pinned.Routes, "GET /agents/environments/{}/files/content", "GET /agents/environments/{}/files/entries")
 	served := []string{}
 	for route := range walked {
 		method, path, _ := strings.Cut(route, " ")
