@@ -36,7 +36,7 @@ func TestWorkerDrainWaitsForAdmittedWork(t *testing.T) {
 	if worker.admitInitialization() {
 		t.Fatal("a draining Worker admitted an initialization")
 	}
-	write := fileWriteRequest{ctx: t.Context(), deadline: time.Now().Add(time.Minute), environment: sessions.Environment{SessionID: uuid.NewString()}, path: "a.txt", result: make(chan fileWriteResult, 1)}
+	write := fileWriteRequest{ctx: t.Context(), deadline: time.Now().Add(time.Minute), environment: sessions.Environment{AttachedSessionID: uuid.NewString()}, path: "a.txt", result: make(chan fileWriteResult, 1)}
 	select {
 	case worker.fileWrites <- write:
 	case <-time.After(5 * time.Second):
