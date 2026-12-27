@@ -97,17 +97,8 @@ func (r *Router) runWorkspaceExport(ctx context.Context, u *workspaceExport) {
 		case <-ctx.Done():
 			return
 		}
-		n, err := reader.Read(buffer)
-		result := proto.WorkspaceExportResultPayload{Offset: offset}
-		switch {
-		case err == io.EOF:
-			result.Outcome = "completed"
-		case err != nil || n == 0 || int64(n) > proto.WorkspaceExportMaxBytes-offset:
-			result.Outcome, result.ErrorCode = "failed", "export_failed"
-		default:
-			result.Outcome, result.Data = "chunk", buffer[:n]
-			offset += int64(n)
-		}
+		result := readWorkspaceExportChunk(reader, buffer, offset)
+		offset += int64(len(result.Data))
 		if result.Outcome == "completed" {
 			// The next owner may start immediately after receiving completion.
 			<-done
@@ -121,6 +112,32 @@ func (r *Router) runWorkspaceExport(ctx context.Context, u *workspaceExport) {
 			return
 		}
 	}
+}
+
+// readWorkspaceExportChunk coalesces short exporter writes into one chunk of at
+// most len(buffer) bytes. Only a clean source EOF with no pending bytes completes.
+func readWorkspaceExportChunk(reader io.Reader, buffer []byte, offset int64) proto.WorkspaceExportResultPayload {
+	result := proto.WorkspaceExportResultPayload{Offset: offset}
+	var size int
+	for size < len(buffer) {
+		n, err := reader.Read(buffer[size:])
+		size += n
+		// Preserve the source error: io.ReadFull cannot distinguish a clean tail
+		// from an exporter that itself fails with io.ErrUnexpectedEOF.
+		if (err != nil && err != io.EOF) || (n == 0 && err == nil) || int64(size) > proto.WorkspaceExportMaxBytes-offset {
+			result.Outcome, result.ErrorCode = "failed", "export_failed"
+			return result
+		}
+		if err == io.EOF {
+			if size == 0 {
+				result.Outcome = "completed"
+				return result
+			}
+			break
+		}
+	}
+	result.Outcome, result.Data = "chunk", buffer[:size]
+	return result
 }
 
 func (r *Router) sendWorkspaceExport(ctx context.Context, id string, result proto.WorkspaceExportResultPayload) error {

@@ -27,13 +27,20 @@ func (s exportSender) Send(ctx context.Context, env proto.Envelope) error {
 	}
 }
 
+// exportFileBytes spans several chunks and ends in a partial one.
+const exportFileBytes = 3*proto.WorkspaceExportChunkBytes + 17
+
 func exporterRouter(t *testing.T, program string) (*Router, exportSender, proto.WorkspaceExportPayload) {
+	return exporterRouterWithFile(t, program, exportFileBytes)
+}
+
+func exporterRouterWithFile(t *testing.T, program string, fileBytes int) (*Router, exportSender, proto.WorkspaceExportPayload) {
 	t.Helper()
 	workspace := t.TempDir()
 	if err := os.Mkdir(filepath.Join(workspace, "outputs"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, "outputs", "a"), make([]byte, 131089), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(workspace, "outputs", "a"), make([]byte, fileBytes), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if program == "failure" {
@@ -136,11 +143,11 @@ func TestWorkspaceExportUsesExactReadPreparationAndPullsBoundedBytes(t *testing.
 	}
 	reader := tar.NewReader(&archive)
 	header, err := reader.Next()
-	if err != nil || header.Name != "outputs/a" || header.Size != 131089 {
+	if err != nil || header.Name != "outputs/a" || header.Size != exportFileBytes {
 		t.Fatal("invalid archive", header, err)
 	}
 	data, err := io.ReadAll(reader)
-	if err != nil || !bytes.Equal(data, make([]byte, 131089)) {
+	if err != nil || !bytes.Equal(data, make([]byte, exportFileBytes)) {
 		t.Fatal("truncated artifact", err)
 	}
 	if _, err = reader.Next(); err != io.EOF {
@@ -156,7 +163,7 @@ func TestWorkspaceExportFailureAfterBytesCannotComplete(t *testing.T) {
 	for {
 		p := readExport(t, s)
 		if p.Outcome == "failed" {
-			if offset == 0 {
+			if offset == 0 || len(p.Data) != 0 || p.ErrorCode != "export_failed" {
 				t.Fatal("no prefix before failure")
 			}
 			break

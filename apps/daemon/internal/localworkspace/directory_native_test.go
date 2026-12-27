@@ -53,3 +53,46 @@ func TestNativeFileReadPrefixAndEntryKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Directory entries report links by their own type and never follow them, and
+// a path through a link is not a directory.
+func TestNativeDirectoryReportsLinksWithoutFollowing(t *testing.T) {
+	b := nativeFileBinding(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(b.workspace, "src"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.workspace, "file"), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"outside-dir": outside, "inside-dir": filepath.Join(b.workspace, "src"), "outside-file": filepath.Join(outside, "secret")} {
+		if err := os.Symlink(target, filepath.Join(b.workspace, name)); err != nil {
+			t.Skip("symbolic links unavailable", err)
+		}
+	}
+	got, err := b.ListWorkspaceDirectory(t.Context(), "", 10)
+	if err != nil || got.Truncated {
+		t.Fatal(got, err)
+	}
+	kinds := map[string]string{}
+	for _, entry := range got.Entries {
+		kinds[entry.Name] = entry.Kind
+		if entry.Kind != "file" && entry.SizeBytes != nil {
+			t.Fatal("size on a non-file entry", entry)
+		}
+	}
+	want := map[string]string{"src": "directory", "file": "file", "outside-dir": "symlink", "inside-dir": "symlink", "outside-file": "symlink"}
+	for name, kind := range want {
+		if kinds[name] != kind {
+			t.Fatal("entry kind", name, kinds)
+		}
+	}
+	for _, path := range []string{"outside-dir", "inside-dir", "inside-dir/nested"} {
+		if _, err := b.ListWorkspaceDirectory(t.Context(), path, 10); !errors.Is(err, ErrWorkspaceNotDirectory) {
+			t.Fatal("a link was followed", path, err)
+		}
+	}
+}
