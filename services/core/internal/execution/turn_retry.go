@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -73,6 +74,13 @@ func decideRetry(turn sessions.Turn, attempt, limit int) retryDecision {
 		return skip("cancel_requested")
 	case json.Unmarshal(turn.Outcome, &result) != nil:
 		return skip("outcome_unreadable")
+	case result.ErrorCode == "execution_interrupted":
+		// Only a Turn this process was running reaches here: the Worker
+		// stopped at its drain deadline. The Runtime stops the orphaned Turn
+		// when the connection closes, so a new Turn continues from the last
+		// persisted step, as after a disconnect. Startup reconciliation never
+		// retries, since it cannot tell whether the input was delivered.
+		return retryDecision{Retry: true, Fingerprint: "execution_interrupted"}
 	case runtimeDisconnected(result):
 		// The Runtime connection closed mid-Turn. The daemon stops the orphaned
 		// Turn before it reconnects, and the native history stays in the
@@ -195,19 +203,62 @@ type retryHost interface {
 type workerRetryHost struct {
 	sessions.Reader
 	worker *Worker
+	// stopping queues the retry for the next execution owner instead of
+	// admitting it.
+	stopping bool
 }
 
 func (h workerRetryHost) SubmitInputs(ctx context.Context, tenant, session, key string, inputs []sessions.Input) ([]sessions.InputReceipt, error) {
+	if h.stopping {
+		return nil, h.worker.queueInputs(ctx, tenant, session, key, inputs)
+	}
 	return h.worker.SubmitInputs(ctx, tenant, session, key, inputs)
 }
 
-// maybeAutoRetry schedules a retry for a Turn that just failed. It never blocks the caller.
+// queueInputs stores inputs of a Session that already ran for the next
+// execution owner, while this Worker still holds the lease. It skips the
+// admission checks that need the Worker's runtime manager, which a stopping
+// Worker has closed: the Session passed them for the Turn that failed.
+func (w *Worker) queueInputs(ctx context.Context, tenant, sessionID, key string, inputs []sessions.Input) error {
+	session, err := w.dispatcher.SessionsReader.GetSession(ctx, tenant, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := w.checkAdmissionOwnership(ctx); err != nil {
+		return err
+	}
+	if !preparedEnvironmentConfiguration(session.Configuration) {
+		_, err = w.admitInputs(ctx, tenant, sessionID, key, inputs)
+		return err
+	}
+	reservation, err := w.dispatcher.Sessions.ReserveEnvironmentInput(ctx, tenant, sessionID, key, inputs)
+	if err != nil {
+		return err
+	}
+	if reservation.State == sessions.EnvironmentInputPending {
+		return errInputQueued
+	}
+	return nil
+}
+
+// maybeAutoRetry schedules a retry for a Turn that just failed. It never blocks
+// the caller, except while the Worker stops: then it submits at once, on a
+// context that outlives the Worker's, so the retry is queued before the
+// execution lease is released and the next execution owner runs it.
 func (w *Worker) maybeAutoRetry(ctx context.Context, tenant string, turn sessions.Turn) {
 	limit := w.dispatcher.TurnAutoRetries
 	if limit <= 0 || turn.Status != sessions.TurnFailed {
 		return
 	}
-	host := workerRetryHost{Reader: w.dispatcher.SessionsReader, worker: w}
+	stopping := ctx.Err() != nil || w.isDraining()
+	retryFailedTurn(ctx, workerRetryHost{Reader: w.dispatcher.SessionsReader, worker: w, stopping: stopping}, tenant, turn, limit, stopping)
+}
+
+func retryFailedTurn(ctx context.Context, host retryHost, tenant string, turn sessions.Turn, limit int, stopping bool) {
+	if stopping {
+		autoRetry(context.WithoutCancel(ctx), host, tenant, turn, limit, func(context.Context, time.Duration) error { return nil })
+		return
+	}
 	go autoRetry(ctx, host, tenant, turn, limit, sleepContext)
 }
 
@@ -261,7 +312,10 @@ func autoRetry(ctx context.Context, host retryHost, tenant string, turn sessions
 			map[string]any{"type": "input_text", "text": retryMessage(attempt+1, limit, decision)},
 		}}},
 	})
-	if _, err := host.SubmitInputs(submit, tenant, turn.SessionID, "auto-retry:"+turn.ID, []sessions.Input{{Kind: "message", Payload: payload}}); err != nil {
+	if _, err := host.SubmitInputs(submit, tenant, turn.SessionID, "auto-retry:"+turn.ID, []sessions.Input{{Kind: "message", Payload: payload}}); errors.Is(err, errInputQueued) {
+		logger.Info("oac-core turn auto-retry submitted", append(fields, "decision", "retry_queued")...)
+		return
+	} else if err != nil {
 		logger.Warn("oac-core turn auto-retry submit failed", append(fields, "decision", "skip:submit_failed")...)
 		return
 	}

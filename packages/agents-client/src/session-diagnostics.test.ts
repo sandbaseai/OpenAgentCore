@@ -82,6 +82,13 @@ it.each([null, 100, 429, 599])("preserves safe connection status %s", (http_stat
 it.each([{}, { http_status: 99 }, { http_status: 600 }, { http_status: 503.5 }, { http_status: "503" }, { http_status: 503, message: "secret-canary" }])("rejects unsafe connection parameters", (params) => {
   expect(() => projectTurnDiagnostics({ ...snapshot, failure: { ...failure, code: "connection_failed", params } }, id, turn)).toThrow();
 });
+it("preserves the artifact size bound", () => {
+  const failed = { ...failure, code: "artifact_too_large", params: { max_bytes: 524288000 } };
+  expect(projectTurnDiagnostics({ ...snapshot, failure: failed }, id, turn).failure).toEqual(failed);
+});
+it.each([{}, { max_bytes: 0 }, { max_bytes: 1.5 }, { max_bytes: "524288000" }, { max_bytes: 524288000, path: "/workspace/outputs/secret-canary" }])("rejects unsafe artifact size parameters", (params) => {
+  expect(() => projectTurnDiagnostics({ ...snapshot, failure: { ...failure, code: "artifact_too_large", params } }, id, turn)).toThrow();
+});
 it("rejects HTTP status parameters on nonconnection categories", () => {
   expect(() => projectTurnDiagnostics({ ...snapshot, failure: { ...failure, code: "authentication_error", params: { http_status: 401 } } }, id, turn)).toThrow();
 });

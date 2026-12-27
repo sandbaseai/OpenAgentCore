@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/apps/daemon/internal/localworkspace"
 	"github.com/MiniMax-AI/OpenAgentCore/apps/daemon/internal/workspaceobs"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 )
@@ -185,6 +186,9 @@ func readWorkspaceExportChunk(reader io.Reader, buffer []byte, offset int64) pro
 		// from an exporter that itself fails with io.ErrUnexpectedEOF.
 		if (err != nil && err != io.EOF) || (n == 0 && err == nil) || int64(size) > proto.WorkspaceExportMaxBytes-offset {
 			result.Outcome, result.ErrorCode = "failed", "export_failed"
+			if errors.Is(err, localworkspace.ErrExportTooLarge) {
+				result.ErrorCode = proto.WorkspaceExportTooLarge
+			}
 			return result
 		}
 		if err == io.EOF {

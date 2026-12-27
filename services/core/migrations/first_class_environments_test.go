@@ -114,7 +114,7 @@ func TestFirstClassEnvironmentsMigrationKeepsPopulatedData(t *testing.T) {
 		t.Fatal("second startup", err)
 	}
 	for name, query := range map[string]string{
-		"Goose ledger":         `SELECT array_agg(version_id ORDER BY version_id) = ARRAY(SELECT generate_series(0,18))::bigint[] FROM oac_schema_version WHERE is_applied`,
+		"Goose ledger":         `SELECT array_agg(version_id ORDER BY version_id) = ARRAY(SELECT generate_series(0,19))::bigint[] FROM oac_schema_version WHERE is_applied`,
 		"completed turn":       `SELECT status='completed' AND settings->>'model'='m' FROM turns WHERE session_id=$1`,
 		"expired reservation":  `SELECT state='expired' AND is_initial AND settings->>'model'='m' FROM environment_input_reservations WHERE session_id=$1`,
 		"frozen profile":       `SELECT profile='large' AND generation=7 FROM session_compute_generations WHERE session_id=$1`,

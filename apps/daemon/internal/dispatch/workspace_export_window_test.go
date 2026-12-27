@@ -2,10 +2,12 @@ package dispatch
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/MiniMax-AI/OpenAgentCore/apps/daemon/internal/localworkspace"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	"github.com/google/uuid"
 )
@@ -103,6 +105,10 @@ func TestReadWorkspaceExportChunkOutcomes(t *testing.T) {
 		if chunk = readWorkspaceExportChunk(&pieceReader{pieces: [][]byte{[]byte("abc")}, err: err}, buffer, 0); chunk.Outcome != "failed" || chunk.ErrorCode != "export_failed" || chunk.Data != nil {
 			t.Fatal("source failure", err, chunk)
 		}
+	}
+	// An output over the size bound keeps its own code so Core can report the limit.
+	if chunk = readWorkspaceExportChunk(&pieceReader{err: fmt.Errorf("export: %w", localworkspace.ErrExportTooLarge)}, buffer, 0); chunk.Outcome != "failed" || chunk.ErrorCode != proto.WorkspaceExportTooLarge || chunk.Data != nil {
+		t.Fatal("oversize output", chunk)
 	}
 	if chunk = readWorkspaceExportChunk(&pieceReader{pieces: [][]byte{[]byte("abc")}}, buffer, 0); chunk.Outcome != "failed" {
 		t.Fatal("a stalled source must fail", chunk)

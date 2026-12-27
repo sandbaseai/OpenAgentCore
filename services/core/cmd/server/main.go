@@ -290,10 +290,14 @@ func run(config processconfig.Config) error {
 	if err != nil {
 		return err
 	}
+	// The Worker outlives the shutdown signal: a signal drains it first, and
+	// only the drain deadline or a failed start interrupts its work.
+	workerCtx, cancelWorker := context.WithCancel(context.WithoutCancel(ctx))
 	workerDone := make(chan error, 1)
-	go func() { workerDone <- worker.Run(ctx) }()
+	go func() { workerDone <- worker.Run(workerCtx) }()
 	defer func() {
 		stop()
+		cancelWorker()
 		if workerDone != nil {
 			<-workerDone
 		}
@@ -410,8 +414,32 @@ func run(config processconfig.Config) error {
 		_ = server.Shutdown(shutdown)
 		return err
 	case <-ctx.Done():
+		// The listener keeps serving Runtime connections and file transfers
+		// while admitted Turns finish.
+		log.Bg().Info("Core stopping: draining execution", "timeout", executionDrainTimeout)
+		worker.Drain()
+		drain := time.NewTimer(executionDrainTimeout)
+		defer drain.Stop()
+		select {
+		case err := <-workerDone:
+			workerDone = nil
+			if err != nil {
+				log.Bg().Warn("Core execution stopped during the drain", "error", err)
+			}
+		case <-drain.C:
+			log.Bg().Warn("Core drain deadline reached: interrupting running Turns")
+			cancelWorker()
+			<-workerDone
+			workerDone = nil
+		}
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return server.Shutdown(shutdown)
 	}
 }
+
+// executionDrainTimeout bounds how long a stopping Core waits for admitted
+// Turns before it interrupts them. With the Turn finish and the server and
+// history shutdown that follow, it fits the 120-second stop grace period of the
+// Kubernetes and Compose deployments.
+const executionDrainTimeout = 60 * time.Second

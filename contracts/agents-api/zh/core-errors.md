@@ -1,7 +1,7 @@
 ---
 title: "Core 管理错误"
 source: contracts/agents-api/core-errors.md
-source_hash: 04b9158cd710d8743dd1cd7f6b47db05fcbd8c964e5147511cddb1b40e237078
+source_hash: ff378c64ba943637b0e590e0714d7fd23f449fa221a2a4e0b18a1edcac839832
 ---
 
 `/core/v1` 上的错误使用此封装结构。`message` 是安全的英文文本；`code` 和 `param` 可以为 null。客户端依据稳定的 `code` 和可选的 `param` 进行处理，对未知代码显示 `message`，绝不解析消息，也绝不自动重试被拒绝的写操作。
@@ -135,6 +135,7 @@ Web 的控制台服务器在 `/core` 路径上发生自身故障时使用此封�
 | `input_rejected` | `invalid_input`、`input_not_applied`、`message_input_unsupported`，以及确切的 steering 结果 `input_invalid_input`、`input_run_inactive`、`input_input_conflict`、`input_input_limit`、`input_unsupported`、`input_rejected`、`input_not_ready`、`input_busy` |
 | `executor_protocol_error` | `invalid_executor_result`、`execution_state_unavailable`、`execution_state_changed`、`function_call_invalid`、`function_result_invalid` |
 | `core_storage_failed` | `event_persistence_failed`、`artifact_capture_failed` |
+| `artifact_too_large` | 输出文件或 Turn 的全部输出文件超过 Artifact 上限；params 包含 `max_bytes`，即以字节计的上限（524288000） |
 | `internal_error` | 结果未知或格式错误；不返回原始值 |
 | `environment_connection_timeout` | 初始输入连接截止时间已过 |
 | `environment_unavailable` | 初始输入所需 Environment 不可用 |

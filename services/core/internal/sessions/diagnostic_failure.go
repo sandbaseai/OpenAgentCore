@@ -45,6 +45,8 @@ func DiagnosticFailureCode(outcomeJSON json.RawMessage) (string, *int) {
 		code = "executor_protocol_error"
 	case "event_persistence_failed", "artifact_capture_failed":
 		code = "core_storage_failed"
+	case "artifact_too_large":
+		code = "artifact_too_large"
 	}
 	return code, httpStatus
 }

@@ -150,9 +150,10 @@ func unpublishedWriteError(err error) error {
 	return ErrWorkspaceWriteRejected
 }
 
-const artifactFileBytes int64 = 200 << 20
-const artifactBatchBytes int64 = 500 << 20
 const artifactEntries = 4096
+
+// ErrExportTooLarge reports an output file or an export over its size bound.
+var ErrExportTooLarge = errors.New("workspace export exceeds file bound")
 
 type nativeExport struct {
 	ctx     context.Context
@@ -252,8 +253,11 @@ func (x *nativeExport) append(path string) error {
 		return err
 	}
 	size := before.Size()
-	if !before.Mode().IsRegular() || size < 0 || size > artifactFileBytes || size > artifactBatchBytes-x.bytes {
-		return errors.New("workspace export exceeds file bound")
+	if !before.Mode().IsRegular() || size < 0 {
+		return errors.New("workspace export entry changed type")
+	}
+	if size > proto.WorkspaceExportFileBytes || size > proto.WorkspaceExportFilesBytes-x.bytes {
+		return ErrExportTooLarge
 	}
 	x.bytes += size
 	if err = x.archive.WriteHeader(&tar.Header{Name: path, Typeflag: tar.TypeReg, Mode: 0600, Size: size, Format: tar.FormatPAX}); err != nil {

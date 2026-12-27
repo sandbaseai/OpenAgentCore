@@ -1,7 +1,10 @@
 package api
 
 import (
+	"fmt"
+
 	v1 "github.com/MiniMax-AI/OpenAgentCore/contracts/agents-api/v1"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 )
 
@@ -17,6 +20,9 @@ func turnDiagnosticFailure(turn sessions.Turn) *DiagnosticFailure {
 			params["http_status"] = CoreErrorNumber(float64(*status))
 		}
 	}
+	if code == "artifact_too_large" {
+		params["max_bytes"] = CoreErrorNumber(float64(proto.WorkspaceExportFileBytes))
+	}
 
 	return &DiagnosticFailure{Code: code, Params: params, FailedAt: diagnosticTime(turn.CompletedAt)}
 }
@@ -25,7 +31,8 @@ func turnDiagnosticFailure(turn sessions.Turn) *DiagnosticFailure {
 // SessionTurnErrorCodeResource with a fixed customer-safe sentence: native
 // model categories keep their names and a Runtime that disconnected or failed
 // its preparation is sandbox_error. runtime_unavailable stays internal_error
-// because it also covers Core failing to dispatch the Turn. Native text never
+// because it also covers Core failing to dispatch the Turn. An output over the
+// artifact bound is sandbox_error with its own sentence. Native text never
 // reaches it.
 var publicTurnErrors = map[string]string{
 	"context_length_exceeded": "The request exceeds the model's context window.",
@@ -47,6 +54,8 @@ func publicTurnError(diagnosticCode string) *v1.TurnError {
 	switch diagnosticCode {
 	case "runtime_disconnected", "runtime_preparation_failed":
 		code = "sandbox_error"
+	case "artifact_too_large":
+		return &v1.TurnError{Code: "sandbox_error", Message: fmt.Sprintf("An output file exceeds the %d MiB artifact limit.", proto.WorkspaceExportFileBytes>>20)}
 	}
 	if message, ok := publicTurnErrors[code]; ok {
 		return &v1.TurnError{Code: code, Message: message}

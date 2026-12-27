@@ -1,7 +1,7 @@
 ---
 title: "Environment 文件与 Artifact"
 source: contracts/agents-api/environment-files.md
-source_hash: eccda971ba240109b933944de0e0b477dc6f2a15bbcf97623e04c86b99df9d6d
+source_hash: 8d6f809aa6c8ab435eed5e3bd53d8564f0f16c832ba705a5d4d95c8598273c35
 ---
 
 Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/environments/{environment_id}/files` 列出一个工作区目录，并在其中创建文件。Core 扩展 `/agents/environments/{environment_id}/files/entries` 列出一个目录中的文件和子目录，`/agents/environments/{environment_id}/files/content` 读取一个文件。Turn 完成时，Core 将工作区 `outputs/` 目录中的文件复制为不可变 Artifact，通过 `/agents/sessions/{session_id}/artifacts` 读取。Artifact 的生命周期长于 Environment；工作区文件则不是。
@@ -129,7 +129,7 @@ Session 工作区保存由 agent 及其工具修改的实时文件。`/agents/en
 
 - `outputs/` 下任何符号链接根据其类型跳过：不跟随、打开或解析，不成为 Artifact。其余文件仍被捕获。
 - 同一 Session 后续 Turn 仅在该路径没有剩余 Artifact，或字节（SHA-256）与该路径最新剩余 Artifact 不同时发布路径。最新按生产 Turn 顺序判断。未变路径保留已有 Artifact 与 ID。已发布 Artifact 不修改。
-- 以下情况捕获失败，Turn 以 `artifact_capture_failed` 失败（请求取消时以 `cancelled` 结束）：`outputs` 不是目录（包括指向目录的符号链接）、条目是 FIFO、socket 或设备、复制过程文件大小或修改时间改变，或超限：4,096 个条目、目录深度 64、路径 4,096 字节、单文件 200 MiB、单 Turn 500 MiB。
+- 以下情况捕获失败，Turn 以 `artifact_capture_failed` 失败（请求取消时以 `cancelled` 结束）：`outputs` 不是目录（包括指向目录的符号链接）、条目是 FIFO、socket 或设备、复制过程文件大小或修改时间改变，或超限：4,096 个条目、目录深度 64、路径 4,096 字节。单个文件超过 500 MiB，或文件合计超过 500 MiB 时，Turn 改以 `artifact_too_large` 失败。
 
 ### 读取与删除 Artifact {#read-and-delete-artifacts}
 
