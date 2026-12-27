@@ -34,7 +34,11 @@ class BundlePermissionsTest(unittest.TestCase):
                                 'codex/config': 0o600, 'opt': 0o755,
                                 'opt/private': 0o700, 'opt/private/key': 0o600}
                 if creative:
-                    source_modes.update({'opt/oac-creative': 0o755, 'opt/oac-creative/install.sh': 0o755})
+                    source_modes.update({'opt/oac-creative': 0o755, 'opt/oac-creative/install.sh': 0o755,
+                                         'opt/oac-creative/check_blender.py': 0o644,
+                                         'opt/oac-creative/blender-mcp': 0o755,
+                                         'opt/oac-creative/blender': 0o755,
+                                         'opt/oac-creative/blender/blender': 0o755})
                 image = {'Architecture': 'amd64', 'Os': 'linux', 'Id': 'sha256:fixture',
                          'Config': {'Env': ['OAC_RUNTIME_HOME=/home/runtime/.oac']}}
 
@@ -56,7 +60,7 @@ class BundlePermissionsTest(unittest.TestCase):
                                 continue
                             entry = tarfile.TarInfo(path)
                             entry.mode = mode
-                            if path in ('bin', 'codex-resources', 'codex', 'opt', 'opt/private', 'opt/oac-creative'):
+                            if path in ('bin', 'codex-resources', 'codex', 'opt', 'opt/private', 'opt/oac-creative', 'opt/oac-creative/blender'):
                                 entry.type = tarfile.DIRTYPE
                                 archive.addfile(entry)
                             else:
@@ -82,7 +86,10 @@ class BundlePermissionsTest(unittest.TestCase):
                         self.assertEqual(modes[parent], 0o755)
                     for path, mode in source_modes.items():
                         prefix = 'usr/local/' if path.split('/')[0] in ('bin', 'codex-resources') else 'etc/' if path.startswith('codex') else ''
-                        self.assertEqual(modes[prefix + path], mode)
+                        if path in ('opt/oac-creative/blender', 'opt/oac-creative/blender/blender'):
+                            self.assertNotIn(path, modes)
+                        else:
+                            self.assertEqual(modes[prefix + path], mode)
                     self.assertEqual(stat.S_IMODE((context / 'runtime.tar.gz').stat().st_mode), 0o666 & ~mask)
                     self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
                     projection = 'helper_contract_generated.py'
@@ -93,6 +100,11 @@ class BundlePermissionsTest(unittest.TestCase):
                                         for call in template.run_cmd.call_args_list))
                     commands = [call.args[0] for call in template.run_cmd.call_args_list]
                     self.assertEqual('sh /opt/oac-creative/install.sh --system-only' in commands, creative)
+                    smoke = '/opt/oac-creative/mcp/bin/python /opt/oac-creative/check_blender.py'
+                    self.assertEqual(smoke in commands, creative)
+                    if creative:
+                        self.assertEqual(commands[-1], smoke)
+                        template.run_cmd.assert_called_with(smoke, user='runtime')
                     return SimpleNamespace(template_id='fixture', build_id='build')
 
                 factory = Mock(return_value=template)

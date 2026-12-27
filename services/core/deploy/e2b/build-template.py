@@ -62,10 +62,19 @@ with tempfile.TemporaryDirectory(dir=state) as temporary:
     finally:
         subprocess.run(['docker', 'rm', container], check=True, stdout=subprocess.DEVNULL)
     creative_tools = (tree / 'opt/oac-creative/install.sh').is_file()
+    # The creative installer restores the same checksummed release in E2B.
+    # Keep the MCP environment and wrapper, which are not part of that release.
+    restore_blender = creative_tools and (tree / 'opt/oac-creative/check_blender.py').is_file()
+
+    def include_runtime(member):
+        if restore_blender and member.name == 'opt/oac-creative/blender':
+            return None
+        return member
+
     bundle = context / 'runtime.tar.gz'
     with tarfile.open(bundle, 'w:gz') as archive:
         for entry in tree.iterdir():
-            archive.add(entry, arcname=entry.name)
+            archive.add(entry, arcname=entry.name, filter=include_runtime)
     (context / 'runtime-env.json').write_text(json.dumps(environment))
     for name in ['init.py', 'managed_init.py', 'helper_contract_generated.py']:
         (context / name).write_bytes(Path(__file__).with_name(name).read_bytes())
@@ -90,6 +99,9 @@ with tempfile.TemporaryDirectory(dir=state) as temporary:
     # Reinstall their system dependencies in E2B using the image's own installer.
     if creative_tools:
         template = template.run_cmd('sh /opt/oac-creative/install.sh --system-only', user='root')
+    if restore_blender:
+        template = template.run_cmd('/opt/oac-creative/mcp/bin/python /opt/oac-creative/check_blender.py',
+                                    user='runtime')
     result = Template.build(template, name=args.name, cpu_count=cpu_count, memory_mb=memory_mb,
                             on_build_logs=lambda entry: print(entry.message, flush=True),
                             api_key=args.api_key_file.read_text().strip())
