@@ -357,6 +357,7 @@ definitions:
           - input_rejected
           - executor_protocol_error
           - core_storage_failed
+          - artifact_too_large
           - internal_error
           - environment_connection_timeout
           - environment_unavailable
@@ -818,6 +819,7 @@ definitions:
           - input_rejected
           - executor_protocol_error
           - core_storage_failed
+          - artifact_too_large
           - internal_error
           - environment_connection_timeout
           - environment_unavailable

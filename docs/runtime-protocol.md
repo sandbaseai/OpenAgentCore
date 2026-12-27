@@ -317,7 +317,7 @@ Core runs an idle directory read on the Worker's Session scheduling reservation 
 
 `workspace_write` transfers a complete bounded body in acknowledged frames before the native writer runs, verifies the declared digest and runs no model. The private transfer bound is separate from the public decoded inline bound that the API checks before any Runtime work. The Runtime excludes execution while it receives or applies a write; a malformed, incomplete or expired transfer never reaches the installer. An exact commit or rejection receipt releases the mutation owner. A missing or ambiguous receipt keeps the uncertainty: observer cancellation and local process exit cannot prove that nothing changed. Before public admission Core durably reserves the write under the Session lock and blocks successor mutations across restarts until exact settlement; the request is never replayed. Every platform uses the daemon's Go implementation for bounded reads, directory listing, file creation and output export, with no external helper or staging directory.
 
-`workspace_export` pulls one bounded archive stream from an authorized preparation, one chunk per request. The daemon coalesces short exporter writes into full chunks, except for the final partial chunk, and sends nothing unrequested; each `next` must carry the offset of the bytes already sent. Only a clean source EOF permits completion, and a failed result carries no bytes. Core accepts any non-empty chunk up to the chunk bound, so the transfer rate is about one chunk per round trip.
+`workspace_export` pulls one bounded archive stream from an authorized preparation, one chunk per request. The daemon coalesces short exporter writes into full chunks, except for the final partial chunk, and sends nothing unrequested; each `next` must carry the offset of the bytes already sent. Only a clean source EOF permits completion, and a failed result carries no bytes. A failed result carries `export_too_large` when an output file or all output files together exceed their bound, and `export_failed` for any other exporter failure. Core accepts any non-empty chunk up to the chunk bound, so the transfer rate is about one chunk per round trip.
 
 ## MCP connection authority
 
@@ -342,6 +342,8 @@ Every number in this protocol is stated here. The Harness side of the Turn lifet
 | 8 KiB, 128 bytes | A `workspace_read` request payload, and a correlation ID, checked before admission | The request is rejected; an oversized ID is not echoed and oversized trace metadata is omitted from replies. |
 | 1 MiB | The raw result of a `workspace_read`, within the transport frame | The result is explicitly truncated. |
 | 1 MiB, 1.5 MiB | One `workspace_export` chunk, and its encoded result payload | The export fails. |
+| 500 MiB, 500 MiB | One exported file, and all files of one `workspace_export` | The export fails with `export_too_large`. |
+| 10 minutes | One `workspace_export`, and Core's capture of a Turn's Artifacts including preparation and storage | The export is cancelled. |
 | 200 MiB | The `offset` of a ranged byte read | The request is rejected as `invalid_request`. |
 | 1024 names, 255 bytes each | One directory result | The result is explicitly truncated. |
 | 10 seconds | The adapter's native write of an active input; the timer stops when the write completes | The Runtime acknowledges `outcome_unknown` and never redelivers the input automatically. |
