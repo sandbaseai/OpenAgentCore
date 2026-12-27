@@ -1,7 +1,7 @@
 ---
 title: "OpenAI 兼容性"
 source: contracts/agents-api/index.md
-source_hash: 443c440831c016cfbf717d197dac066083764641525f80868291d8be584a7975
+source_hash: e54e053fc545ab850b3fe8981af16c71e319c9eb5e77c74e47176df2262518c1
 ---
 
 Core 实现下方固定版本的 OpenAI Agents API。本台账列出各项资源的覆盖情况、相对于官方服务的所有差异以及已知缺口。
