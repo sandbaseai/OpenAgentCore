@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"errors"
+	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	obslog "github.com/MiniMax-AI/OpenAgentCore/internal/obs/log"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/runtimebootstrap"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/textobs"
@@ -15,9 +16,9 @@ import (
 
 const (
 	// maxArtifactBytes bounds the content of one captured Artifact.
-	maxArtifactBytes int64 = 200 << 20
+	maxArtifactBytes = proto.WorkspaceExportFileBytes
 	// maxArtifactBatchBytes bounds the content of one Turn's export.
-	maxArtifactBatchBytes int64 = 500 << 20
+	maxArtifactBatchBytes = proto.WorkspaceExportFilesBytes
 	// maxArtifactFiles bounds the files of one Turn's export.
 	maxArtifactFiles = 4096
 	// maxArtifactNameBytes bounds an exported file's archive name.
@@ -213,7 +214,9 @@ func (s *Service) DeleteSessionArtifact(ctx context.Context, command DeleteSessi
 // with valid names under outputs/ are admitted, within the file count and the
 // per-file and batch size bounds. After the archive trailer the transport must
 // end, carrying at most maxExportPadding zero bytes. Anything else is
-// ErrInvalidInput; a malformed archive or a failed read returns its own error.
+// ErrInvalidInput, except that a file over a size bound is
+// ErrArtifactTooLarge; a malformed archive or a failed read returns its own
+// error.
 func readArtifactExport(export io.Reader, put func(path string, size int64, content io.Reader) error) error {
 	archive := tar.NewReader(export)
 	seen := make(map[string]bool)
@@ -226,8 +229,11 @@ func readArtifactExport(export io.Reader, put func(path string, size int64, cont
 		if err != nil {
 			return err
 		}
-		if header.Typeflag != tar.TypeReg || !strings.HasPrefix(header.Name, "outputs/") || !fs.ValidPath(header.Name) || strings.ContainsAny(header.Name, "\\\x00\r\n") || len(header.Name) > maxArtifactNameBytes || header.Size < 0 || header.Size > maxArtifactBytes || header.Size > maxArtifactBatchBytes-total || len(seen) >= maxArtifactFiles || seen[header.Name] {
+		if header.Typeflag != tar.TypeReg || !strings.HasPrefix(header.Name, "outputs/") || !fs.ValidPath(header.Name) || strings.ContainsAny(header.Name, "\\\x00\r\n") || len(header.Name) > maxArtifactNameBytes || header.Size < 0 || len(seen) >= maxArtifactFiles || seen[header.Name] {
 			return ErrInvalidInput
+		}
+		if header.Size > maxArtifactBytes || header.Size > maxArtifactBatchBytes-total {
+			return ErrArtifactTooLarge
 		}
 		seen[header.Name] = true
 		total += header.Size

@@ -34,6 +34,7 @@ export const diagnostics = {
     input_rejected: "The executor did not accept the input.",
     executor_protocol_error: "The executor returned an unsupported or invalid response.",
     core_storage_failed: "Core could not persist execution data.",
+    artifact_too_large: "An output file exceeds the artifact size limit.",
     internal_error: "Execution could not complete. No specific cause was reported.",
     environment_connection_timeout: "The executor did not connect before the input deadline.",
     environment_unavailable: "The Session's environment is unavailable.",
@@ -56,6 +57,7 @@ export const diagnostics = {
     runtime_unavailable: "Retry later. For a self-hosted Session, check Host connection on the Session page; for a hosted sandbox Session, check Settings → Sandbox and scheduling.",
     runtime_disconnected: "Retry later. For a self-hosted Session, check Host connection on the Session page; for a hosted sandbox Session, check Settings → Sandbox and scheduling.",
     delivery_unconfirmed: "Check the result before sending it again.",
+    artifact_too_large: "Make the files under /workspace/outputs/ smaller, or split them across Turns, then send the input again.",
   },
   /** Between sentences of one reason. */
   sentenceGap: " ",
@@ -63,6 +65,7 @@ export const diagnostics = {
   setupIndex: "Setup command {{number}}.",
   exitCode: "Exit code {{code}}.",
   httpStatus: "HTTP {{status}}.",
+  artifactLimit: "An output file exceeds the {{size}} MiB artifact limit.",
   unreachableHost: "Then check that the URL's host resolves and is reachable from the Session's sandbox, or from the host of a self-hosted Session.",
   step: { setup: "setup", python: "Python dependencies", npm: "npm dependencies", file: "file preparation", skill: "Skill preparation", plugin: "Plugin preparation", configure: "environment configuration", finalize: "finalization" },
   category: {

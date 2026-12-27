@@ -133,6 +133,7 @@ The [Session diagnostics](./session-diagnostics.md) routes return these categori
 | `input_rejected` | `invalid_input`, `input_not_applied`, `message_input_unsupported`, and the exact steering outcomes `input_invalid_input`, `input_run_inactive`, `input_input_conflict`, `input_input_limit`, `input_unsupported`, `input_rejected`, `input_not_ready`, `input_busy` |
 | `executor_protocol_error` | `invalid_executor_result`, `execution_state_unavailable`, `execution_state_changed`, `function_call_invalid`, `function_result_invalid` |
 | `core_storage_failed` | `event_persistence_failed`, `artifact_capture_failed` |
+| `artifact_too_large` | An output file, or all output files of the Turn, exceed the artifact bound; params contain `max_bytes`, the bound in bytes (524288000) |
 | `internal_error` | Unknown or malformed outcome; no raw value is returned |
 | `environment_connection_timeout` | Initial input connection deadline expired |
 | `environment_unavailable` | Environment unavailable for initial input |

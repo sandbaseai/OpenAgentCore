@@ -95,7 +95,6 @@ func TestReadArtifactExport(t *testing.T) {
 		"long name":        export(t, nil, exportFile{name: "outputs/" + strings.Repeat("a", maxArtifactNameBytes), body: "no"}),
 		"duplicate":        export(t, nil, exportFile{name: "outputs/a", body: "1"}, exportFile{name: "outputs/a", body: "2"}),
 		"too many files":   export(t, nil, many...),
-		"oversized file":   oversized(t, maxArtifactBytes+1),
 		"trailing data":    export(t, []byte("not archive padding"), exportFile{name: "outputs/a", body: "data"}),
 		"excess padding":   export(t, make([]byte, maxExportPadding+1), exportFile{name: "outputs/a", body: "data"}),
 		"nonzero padding":  export(t, append(make([]byte, 10), 1), exportFile{name: "outputs/a", body: "data"}),
@@ -113,6 +112,14 @@ func TestReadArtifactExport(t *testing.T) {
 				t.Fatalf("got %v, want ErrInvalidInput", err)
 			}
 		})
+	}
+
+	// A file over the size bound is reported as too large, not as malformed.
+	if err := readArtifactExport(bytes.NewReader(oversized(t, maxArtifactBytes+1)), func(_ string, size int64, content io.Reader) error {
+		_, err := io.CopyN(io.Discard, content, size)
+		return err
+	}); !errors.Is(err, ErrArtifactTooLarge) {
+		t.Fatalf("oversized file: got %v, want ErrArtifactTooLarge", err)
 	}
 
 	// A failed transfer after a valid archive returns its own error.

@@ -74,6 +74,7 @@ describe("Core diagnostics in the console", () => {
     expect(text).toContain("Exit code 7");
     expect(diagnosticFailure({ code: "harness_error", params: {}, failed_at: null }, t)).not.toContain("timed out");
     expect(diagnosticFailure({ code: "connection_failed", params: { http_status: 429 }, failed_at: null }, t)).toContain("HTTP 429");
+    expect(diagnosticFailure({ code: "artifact_too_large", params: { max_bytes: 524288000 }, failed_at: null }, t)).toContain("An output file exceeds the 500 MiB artifact limit.");
   });
 
   it("gives each classified failure a next step that holds for every Session kind", () => {

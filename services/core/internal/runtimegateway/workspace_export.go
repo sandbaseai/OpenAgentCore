@@ -13,6 +13,10 @@ import (
 	"github.com/google/uuid"
 )
 
+// ErrWorkspaceExportTooLarge reports an export the Runtime refused because an
+// output file or the export's files exceed their size bound.
+var ErrWorkspaceExportTooLarge = errors.New("agentdaemon gateway: workspace export exceeds its size bound")
+
 // ExportWorkspaceOutputs consumes bounded chunks and requires the exporter completion receipt.
 func (s *Session) ExportWorkspaceOutputs(ctx context.Context, request proto.WorkspaceExportPayload, consume func(io.Reader) error) error {
 	request.Step = "begin"
@@ -126,6 +130,10 @@ func (r *workspaceExportReader) Read(p []byte) (int, error) {
 			o.completedMS = float64(time.Since(o.started).Microseconds()) / 1000
 		}
 		return 0, io.EOF
+	}
+	if result.Outcome == "failed" && result.ErrorCode == proto.WorkspaceExportTooLarge && len(result.Data) == 0 {
+		r.finishRound("too_large")
+		return 0, ErrWorkspaceExportTooLarge
 	}
 	if result.Outcome != "chunk" || result.ErrorCode != "" || len(result.Data) == 0 || len(result.Data) > proto.WorkspaceExportChunkBytes || int64(len(result.Data)) > proto.WorkspaceExportMaxBytes-r.offset {
 		r.finishRound("unknown")

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 )
 
 func outputBinding(t *testing.T) *Binding {
@@ -68,12 +70,12 @@ func TestNativeExportMissingOutputsAndBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.Truncate(artifactFileBytes + 1); err != nil {
+	if err = f.Truncate(proto.WorkspaceExportFileBytes + 1); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
-	if err = b.ExportOutputs(t.Context(), io.Discard); err == nil {
-		t.Fatal("oversize artifact accepted")
+	if err = b.ExportOutputs(t.Context(), io.Discard); !errors.Is(err, ErrExportTooLarge) {
+		t.Fatalf("oversize artifact: %v", err)
 	}
 }
 

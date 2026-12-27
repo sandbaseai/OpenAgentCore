@@ -34,6 +34,7 @@ export const diagnostics = {
     input_rejected: "执行器未接受输入。",
     executor_protocol_error: "执行器返回了不支持或无效的响应。",
     core_storage_failed: "Core 未能保存执行数据。",
+    artifact_too_large: "输出文件超过 Artifact 大小上限。",
     internal_error: "执行未能完成，未报告具体原因。",
     environment_connection_timeout: "执行器未在输入截止时间前连接。",
     environment_unavailable: "此 Session 的 Environment 不可用。",
@@ -56,6 +57,7 @@ export const diagnostics = {
     runtime_unavailable: "请稍后重试。自托管 Session 请检查 Session 页的“主机连接”；托管沙箱 Session 请检查“设置 → 沙箱与调度”。",
     runtime_disconnected: "请稍后重试。自托管 Session 请检查 Session 页的“主机连接”；托管沙箱 Session 请检查“设置 → 沙箱与调度”。",
     delivery_unconfirmed: "请先检查结果，再决定是否重新发送。",
+    artifact_too_large: "请减小 /workspace/outputs/ 下的文件，或分到多个 Turn 输出，然后重新发送输入。",
   },
   /** Between sentences of one reason. */
   sentenceGap: "",
@@ -63,6 +65,7 @@ export const diagnostics = {
   setupIndex: "第 {{number}} 条设置命令。",
   exitCode: "退出码 {{code}}。",
   httpStatus: "HTTP {{status}}。",
+  artifactLimit: "输出文件超过 {{size}} MiB 的 Artifact 上限。",
   unreachableHost: "再确认 Session 的沙箱（自托管 Session 则为其主机）能解析并访问该 URL 的主机。",
   step: { setup: "设置", python: "Python 依赖", npm: "npm 依赖", file: "文件准备", skill: "Skill 准备", plugin: "Plugin 准备", configure: "环境配置", finalize: "收尾" },
   category: {

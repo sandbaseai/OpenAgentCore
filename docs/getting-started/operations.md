@@ -83,6 +83,8 @@ docker compose -f ~/.oac/core/compose.yaml stop
 docker compose -f ~/.oac/core/compose.yaml start
 ```
 
+A stopping Core drains execution: it starts no new Turn, Environment initialization, file write or directory read, and waits up to 60 seconds for the running ones to finish. Inputs submitted meanwhile stay queued for the restarted Core; a request still waiting for its input to start receives `execution_unavailable`. Turns still running at the deadline fail with `execution_interrupted`; with `OAC_TURN_AUTO_RETRIES` above 0, Core queues their automatic retry before it exits, and the restarted Core runs it. The Compose file and the Kubernetes deployment give Core a 120-second stop grace period for this; a shorter one cuts the drain short.
+
 Stopping Core stops no node and no sandbox. Node services and their microVMs keep running; stopping is not a way to reclaim compute. A Core restart does not continue an interrupted native tool call transparently. After reconnecting, query the same Session; don't create a new Session to replay uncertain work. Session event streams are live only; recover through Session, Turn and Items reads.
 
 A Web restart, including one caused by `oac apply`, signs everyone out of the console; see [sign-in](../web/console-server.md#sign-in).

@@ -31,7 +31,9 @@ spec:
     spec:
       imagePullSecrets:
         - name: oac-registry
-      terminationGracePeriodSeconds: 90
+      # A stopping Core drains running Turns for 60 seconds, then records the
+      # interrupted ones and closes its connections within the remainder.
+      terminationGracePeriodSeconds: 120
       securityContext:
         seccompProfile:
           type: RuntimeDefault
