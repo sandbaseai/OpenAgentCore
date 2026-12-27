@@ -35,7 +35,7 @@ func (d *Dispatcher) captureCompletedArtifacts(ctx context.Context, peer *runtim
 		result.ErrorCode = "artifact_too_large"
 	case errors.Is(err, sessions.ErrUnappliedInputs):
 		result.ErrorCode = "input_not_applied"
-	case ctx.Err() != nil:
+	case errors.Is(ctx.Err(), context.Canceled):
 		// The Worker stopped during the capture; the outputs were never judged.
 		result.ErrorCode = "execution_interrupted"
 	}
