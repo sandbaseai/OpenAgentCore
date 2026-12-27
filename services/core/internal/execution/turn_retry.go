@@ -203,10 +203,42 @@ type retryHost interface {
 type workerRetryHost struct {
 	sessions.Reader
 	worker *Worker
+	// stopping queues the retry for the next execution owner instead of
+	// admitting it.
+	stopping bool
 }
 
 func (h workerRetryHost) SubmitInputs(ctx context.Context, tenant, session, key string, inputs []sessions.Input) ([]sessions.InputReceipt, error) {
+	if h.stopping {
+		return nil, h.worker.queueInputs(ctx, tenant, session, key, inputs)
+	}
 	return h.worker.SubmitInputs(ctx, tenant, session, key, inputs)
+}
+
+// queueInputs stores inputs of a Session that already ran for the next
+// execution owner, while this Worker still holds the lease. It skips the
+// admission checks that need the Worker's runtime manager, which a stopping
+// Worker has closed: the Session passed them for the Turn that failed.
+func (w *Worker) queueInputs(ctx context.Context, tenant, sessionID, key string, inputs []sessions.Input) error {
+	session, err := w.dispatcher.SessionsReader.GetSession(ctx, tenant, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := w.checkAdmissionOwnership(ctx); err != nil {
+		return err
+	}
+	if !preparedEnvironmentConfiguration(session.Configuration) {
+		_, err = w.admitInputs(ctx, tenant, sessionID, key, inputs)
+		return err
+	}
+	reservation, err := w.dispatcher.Sessions.ReserveEnvironmentInput(ctx, tenant, sessionID, key, inputs)
+	if err != nil {
+		return err
+	}
+	if reservation.State == sessions.EnvironmentInputPending {
+		return errInputQueued
+	}
+	return nil
 }
 
 // maybeAutoRetry schedules a retry for a Turn that just failed. It never blocks
@@ -218,7 +250,8 @@ func (w *Worker) maybeAutoRetry(ctx context.Context, tenant string, turn session
 	if limit <= 0 || turn.Status != sessions.TurnFailed {
 		return
 	}
-	retryFailedTurn(ctx, workerRetryHost{Reader: w.dispatcher.SessionsReader, worker: w}, tenant, turn, limit, ctx.Err() != nil || w.isDraining())
+	stopping := ctx.Err() != nil || w.isDraining()
+	retryFailedTurn(ctx, workerRetryHost{Reader: w.dispatcher.SessionsReader, worker: w, stopping: stopping}, tenant, turn, limit, stopping)
 }
 
 func retryFailedTurn(ctx context.Context, host retryHost, tenant string, turn sessions.Turn, limit int, stopping bool) {
