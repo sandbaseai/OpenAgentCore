@@ -8966,6 +8966,144 @@
         "x-agents-core-extension": true
       }
     },
+    "/agents/environments/{environment_id}/files/entries": {
+      "get": {
+        "description": "OpenAgentCore extension. Project key only. Lists the regular files and directories directly in one directory of a connected Environment's live workspace, without recursion. Symbolic links and other entries are left out and never followed. Path, paging and errors follow the official Environment files list; a token from one route is invalid on the other.",
+        "parameters": [
+          {
+            "description": "Environment ID",
+            "in": "path",
+            "name": "environment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Absolute canonical directory inside /workspace; default /workspace",
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size, 1 to 100; default 20",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Path byte order; default desc",
+            "in": "query",
+            "name": "order",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "description": "The next token of the previous page, with the same path, order and limit",
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenAI-Beta",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "agents=v1"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/v1.EnvironmentEntryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse-2"
+                }
+              }
+            }
+          }
+        },
+        "summary": "List Environment directory entries",
+        "tags": [
+          "Environments"
+        ],
+        "x-agents-core-extension": true
+      }
+    },
     "/agents/sessions/{session_id}/diagnostics": {
       "get": {
         "description": "OpenAgentCore extension. Project key only. Safe committed failure classification without private execution details.",
@@ -24350,6 +24488,75 @@
             "type": "object"
           }
         },
+        "type": "object"
+      },
+      "v1.EnvironmentEntry": {
+        "properties": {
+          "environment_id": {
+            "type": "string"
+          },
+          "object": {
+            "enum": [
+              "agent.environment.entry"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "type": {
+            "enum": [
+              "file",
+              "directory"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id",
+          "object",
+          "path",
+          "type"
+        ],
+        "type": "object"
+      },
+      "v1.EnvironmentEntryList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/v1.EnvironmentEntry"
+            },
+            "type": "array"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "object": {
+            "enum": [
+              "page"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "has_more",
+          "next",
+          "object"
+        ],
         "type": "object"
       },
       "v1.EnvironmentInstallation": {

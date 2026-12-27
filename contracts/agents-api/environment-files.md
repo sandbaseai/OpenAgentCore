@@ -2,7 +2,7 @@
 title: "Environment files and Artifacts"
 ---
 
-A Session's workspace holds live files that the agent and its tools change. `/agents/environments/{environment_id}/files` lists one workspace directory and creates files in it, and the Core extension `/agents/environments/{environment_id}/files/content` reads one file. When a Turn completes, Core copies the files under the workspace's `outputs/` directory into immutable Artifacts, read through `/agents/sessions/{session_id}/artifacts`. Artifacts outlive the Environment; workspace files do not.
+A Session's workspace holds live files that the agent and its tools change. `/agents/environments/{environment_id}/files` lists one workspace directory and creates files in it. The Core extensions `/agents/environments/{environment_id}/files/entries` lists a directory's files and subdirectories, and `/agents/environments/{environment_id}/files/content` reads one file. When a Turn completes, Core copies the files under the workspace's `outputs/` directory into immutable Artifacts, read through `/agents/sessions/{session_id}/artifacts`. Artifacts outlive the Environment; workspace files do not.
 
 The routes follow the SDK pinned in [upstream.json](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/contracts/agents-api/upstream.json): the [Environment files resource](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/resources/beta/agents/environments/files.py), its [list parameters](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/file_list_params.py), [EnvironmentFile](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/types/beta/agents/environments/environment_file.py) and [TokenPage](https://github.com/openai/openai-python/blob/9b3458a2ef563493111a0a4265d4e9e7e14fe840/src/openai/pagination.py). They need the `OpenAI-Beta: agents=v1` header.
 
@@ -44,6 +44,18 @@ Query errors, all with type and code `invalid_request_error` and a null `param` 
 | A repeated `path`, `limit`, `order` or `page` | The shared duplicate-field error ([list rules](./wire-semantics.md)) |
 
 Unknown query keys are ignored. An explicit empty value is invalid for every key. Malformed query encoding, such as `%GG` or a `;` separator, returns 400 `invalid_request`.
+
+## List directory entries {#list-directory-entries}
+
+`GET /agents/environments/{environment_id}/files/entries` is an OpenAgentCore extension; the pinned SDK lists only regular files. It lists the regular files and directories directly in one directory, without recursion, so a caller can walk the workspace one directory at a time. It works on any connected Runtime.
+
+The parameters, ordering, paging, query errors, 1,024-entry bound and Environment errors are those of [List files](#list-files). A `page` token of one route is invalid on the other.
+
+The response is `{"object": "page", "data": [...], "next": …, "has_more": …}`. Each entry has `environment_id`, `object: "agent.environment.entry"`, the absolute `path` and `type`: `file` for a regular file, with `size_bytes`, or `directory`, without it.
+
+- Symbolic links, FIFOs, sockets and devices are left out and never followed, opened or resolved. A link to a directory is therefore never listed as a directory.
+- A `path` that does not exist, names a regular file, or passes through a symbolic link returns an empty page.
+- A token is rejected when the directory's listed entries (their names, types or file sizes) or the request's parameters changed since it was issued.
 
 ## Read file content {#read-file-content}
 

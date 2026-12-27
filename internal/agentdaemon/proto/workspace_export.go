@@ -4,11 +4,14 @@ import "time"
 
 const (
 	// WorkspaceExportTimeout bounds capture and export, including preparation and storage.
-	WorkspaceExportTimeout       = 10 * time.Minute
-	TypeWorkspaceExport          = "workspace_export"
-	TypeWorkspaceExportResult    = "workspace_export_result"
-	WorkspaceExportChunkBytes    = 64 << 10
-	WorkspaceExportMaxFrameBytes = 96 << 10
+	WorkspaceExportTimeout    = 10 * time.Minute
+	TypeWorkspaceExport       = "workspace_export"
+	TypeWorkspaceExportResult = "workspace_export_result"
+	// One chunk per pull round trip; the export rate is about one chunk per RTT.
+	WorkspaceExportChunkBytes = 1 << 20
+	// A result payload carries the chunk in standard Base64 (4/3) plus bounded
+	// JSON fields, well inside the 4 MiB inbound transport frame.
+	WorkspaceExportMaxFrameBytes = 1536 << 10
 	// The archive allowance includes bounded headers and padding above 500 MiB of files.
 	WorkspaceExportMaxBytes int64 = 528 << 20
 )
