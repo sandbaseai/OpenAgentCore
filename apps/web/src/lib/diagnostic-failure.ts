@@ -15,6 +15,9 @@ export function diagnosticReason(failure: DiagnosticFailure, t: TFunction<"diagn
     if (failure.params.index !== null) message += gap + t("setupIndex", { number: failure.params.index + 1 });
     if (failure.params.exit_code !== null) message += gap + t("exitCode", { code: failure.params.exit_code });
   }
+  if (failure.code === "artifact_too_large" && "max_bytes" in failure.params) {
+    message = t("artifactLimit", { size: Math.floor(failure.params.max_bytes / 1048576) });
+  }
   const status = connectionStatus(failure);
   if (status !== null) message += gap + t("httpStatus", { status });
   return message;

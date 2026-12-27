@@ -32,6 +32,10 @@ var ErrRetainedHistoryUnsupported = fmt.Errorf("%w: external workspace storage r
 // pending. Callers cancel first and delete after the Session settles.
 var ErrNotIdle = errors.New("session must be durably idle or failed without required actions before deletion")
 
+// ErrArtifactTooLarge reports a Turn's output file, or all of them together,
+// over the artifact size bound.
+var ErrArtifactTooLarge = errors.New("turn output exceeds the artifact size bound")
+
 var ErrEventLimit = errors.New("execution event storage limit exceeded")
 
 var ErrUnappliedInputs = errors.New("turn has messages without an executor receipt")

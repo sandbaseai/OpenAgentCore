@@ -119,3 +119,25 @@ func TestWorkspaceExportDisconnectAndCancellationSettleRead(t *testing.T) {
 		s.Close("test")
 	}
 }
+
+// A size refusal keeps its own error so Core can name the bound; any other
+// failure stays an incomplete export.
+func TestWorkspaceExportReportsSizeRefusal(t *testing.T) {
+	for _, result := range []proto.WorkspaceExportResultPayload{
+		{Outcome: "failed", ErrorCode: proto.WorkspaceExportTooLarge},
+		{Outcome: "failed", ErrorCode: "export_failed"},
+	} {
+		s := newTestSession(newFakeConn(), "device", "test", nil, nil)
+		done := make(chan error, 1)
+		go func() {
+			done <- s.ExportWorkspaceOutputs(t.Context(), proto.WorkspaceExportPayload{Handle: "prepared", EnvironmentID: "env"}, func(r io.Reader) error { _, err := io.Copy(io.Discard, r); return err })
+		}()
+		first := <-s.sendCh
+		exportReply(t, s, first.ID, result)
+		err := <-done
+		if tooLarge := errors.Is(err, ErrWorkspaceExportTooLarge); tooLarge != (result.ErrorCode == proto.WorkspaceExportTooLarge) || err == nil {
+			t.Fatal(result.ErrorCode, err)
+		}
+		s.Close("test")
+	}
+}

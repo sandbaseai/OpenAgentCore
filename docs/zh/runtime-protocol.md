@@ -1,7 +1,7 @@
 ---
 title: "Core–Runtime 协议"
 source: docs/runtime-protocol.md
-source_hash: bfd16bcceb8a296354d408f743186ad7b5b5dee3f5396823eb60afd5dbf4754f
+source_hash: 8b70e8cfae06b966b76d1096bb9f87d7fdd1567fa4897d658c31640eaf6297fe
 ---
 
 Core–Runtime 协议连接 Core 与 Runtime daemon，定义 daemon 连接上消息的含义和顺序。托管和自托管 Runtime 使用同一协议。
@@ -319,7 +319,7 @@ Core 在 Worker 的 Session 调度预约上运行空闲目录读取，活动执�
 
 `workspace_write` 在原生 writer 运行前，通过已确认的 frame 传输完整且有界的 body，验证声明的 digest，不运行模型。私有 transfer 限制与公开 API 在任何 Runtime 工作前检查的 decoded inline 限制相互独立。Runtime 在接收或应用写入时排除执行；格式错误、不完整或到期的 transfer 不会到达 installer。精确的 commit 或拒绝回执释放 mutation owner。缺失或有歧义的回执保留不确定性：observer 取消和本地进程退出不能证明没有改变任何内容。公开准入前，Core 在 Session lock 下持久预约写入，跨重启阻止后继 mutation，直到精确结算；请求不重放。各平台都使用 daemon 的 Go 实现进行有界读取、目录列举、文件创建与输出导出，不使用外部 helper 或 staging directory。
 
-`workspace_export` 从已授权的 preparation 拉取一条有界的归档流，每个请求一个 chunk。daemon 把 exporter 的短写合并成满 chunk（最后一个不足的 chunk 除外），不发送未请求的数据；每个 `next` 必须携带已发送字节的 offset。只有干净的源 EOF 才允许完成，失败结果不携带字节。Core 接受不超过 chunk 上限的任意非空 chunk，因此传输速率约为每个往返一个 chunk。
+`workspace_export` 从已授权的 preparation 拉取一条有界的归档流，每个请求一个 chunk。daemon 把 exporter 的短写合并成满 chunk（最后一个不足的 chunk 除外），不发送未请求的数据；每个 `next` 必须携带已发送字节的 offset。只有干净的源 EOF 才允许完成，失败结果不携带字节。输出文件或全部输出文件合计超过上限时，失败结果携带 `export_too_large`；exporter 的其他失败携带 `export_failed`。Core 接受不超过 chunk 上限的任意非空 chunk，因此传输速率约为每个往返一个 chunk。导出拥有其 preparation 期间，preparation 暂停空闲过期计时，避免空闲准备上限截断传输；已开始过期的 preparation 不允许发起导出，导出结算后恢复原空闲期限，不续期 handle。随后的只读 release 将通过身份校验、无 Run 且无错误的 `expired` 回执视为已确认清理。
 
 ## MCP 连接权限 {#mcp-connection-authority}
 
@@ -344,6 +344,8 @@ Core 在 Worker 的 Session 调度预约上运行空闲目录读取，活动执�
 | 8 KiB、128 字节 | `workspace_read` 请求 payload 与 correlation ID，在准入前检查 | 请求被拒绝；过长 ID 不回显，过大的 trace metadata 不进入回复。 |
 | 1 MiB | `workspace_read` 的原始结果，位于 transport frame 内 | 结果明确截断。 |
 | 1 MiB、1.5 MiB | 一个 `workspace_export` chunk，及其编码后的结果 payload | 导出失败。 |
+| 500 MiB、500 MiB | 一个导出文件，及一次 `workspace_export` 的全部文件 | 导出以 `export_too_large` 失败。 |
+| 10 分钟 | 一次 `workspace_export`，以及 Core 捕获一个 Turn 的 Artifact（含准备与存储） | 导出被取消。 |
 | 200 MiB | range 字节读取的 `offset` | 请求以 `invalid_request` 拒绝。 |
 | 1024 个名称，每个 255 字节 | 一次目录结果 | 结果明确截断。 |
 | 10 秒 | adapter 对活动输入的原生写入；写入完成后停止计时 | Runtime 确认 `outcome_unknown`，绝不自动重新交付该输入。 |

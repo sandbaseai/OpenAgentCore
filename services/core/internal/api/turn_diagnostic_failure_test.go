@@ -17,7 +17,7 @@ func TestDiagnosticFailureWhitelist(t *testing.T) {
 		"harness_error": {"engine_failed"}, "model_provider_required": {"model_provider_required"}, "runtime_unavailable": {"execution_device_unavailable", "execution_unavailable"}, "runtime_disconnected": {"device_disconnected", "event_stream_incomplete"}, "runtime_preparation_failed": {"preparation_start_failed", "preparation_interrupted"}, "execution_interrupted": {"execution_interrupted"},
 		"delivery_unconfirmed":    {"delivery_unknown", "input_outcome_unknown", "cancel_unconfirmed", "cancel_outcome_unavailable", "function_result_unconfirmed"},
 		"input_rejected":          {"invalid_input", "input_not_applied", "message_input_unsupported", "input_invalid_input", "input_run_inactive", "input_input_conflict", "input_input_limit", "input_unsupported", "input_rejected", "input_not_ready", "input_busy"},
-		"executor_protocol_error": {"invalid_executor_result", "execution_state_unavailable", "execution_state_changed", "function_call_invalid", "function_result_invalid"}, "core_storage_failed": {"event_persistence_failed", "artifact_capture_failed"}, "internal_error": {"secret-canary", "input_secret-canary", "execution_state_secret-canary", ""},
+		"executor_protocol_error": {"invalid_executor_result", "execution_state_unavailable", "execution_state_changed", "function_call_invalid", "function_result_invalid"}, "core_storage_failed": {"event_persistence_failed", "artifact_capture_failed"}, "artifact_too_large": {"artifact_too_large"}, "internal_error": {"secret-canary", "input_secret-canary", "execution_state_secret-canary", ""},
 	}
 	catalog, err := os.ReadFile("../../../../contracts/agents-api/core-errors.md")
 	if err != nil {
@@ -87,6 +87,11 @@ func TestDiagnosticFailureWhitelist(t *testing.T) {
 	if got := turnDiagnosticFailure(sessions.Turn{Status: sessions.TurnFailed, Outcome: json.RawMessage(`{"error_code":"engine_failed",`)}); got.Code != "internal_error" {
 		t.Fatal("malformed outcome accepted", got)
 	}
+	// An output over the artifact bound names the bound and nothing else.
+	tooLarge := turnDiagnosticFailure(sessions.Turn{Status: sessions.TurnFailed, Outcome: json.RawMessage(`{"error_code":"artifact_too_large","error":"/workspace/outputs/secret-canary.mp4"}`)})
+	if encoded, _ := json.Marshal(tooLarge); tooLarge.Code != "artifact_too_large" || string(encoded) != `{"code":"artifact_too_large","params":{"max_bytes":524288000},"failed_at":null}` {
+		t.Fatal(string(encoded))
+	}
 	for _, status := range []string{sessions.TurnQueued, sessions.TurnInProgress, sessions.TurnWaiting, sessions.TurnCompleted, sessions.TurnCancelled} {
 		if got := turnDiagnosticFailure(sessions.Turn{Status: status, Outcome: json.RawMessage(`{"error_code":"engine_failed"}`)}); got != nil {
 			t.Fatal("nonfailure classified", status, got)
@@ -140,6 +145,11 @@ func TestDiagnosticNativeClassification(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	// An output over the artifact bound names the bound and nothing else.
+	tooLarge := turnDiagnosticFailure(sessions.Turn{Status: sessions.TurnFailed, Outcome: json.RawMessage(`{"error_code":"artifact_too_large","error":"/workspace/outputs/secret-canary.mp4"}`)})
+	if encoded, _ := json.Marshal(tooLarge); tooLarge.Code != "artifact_too_large" || string(encoded) != `{"code":"artifact_too_large","params":{"max_bytes":524288000},"failed_at":null}` {
+		t.Fatal(string(encoded))
+	}
 	for _, status := range []string{sessions.TurnQueued, sessions.TurnInProgress, sessions.TurnWaiting, sessions.TurnCompleted, sessions.TurnCancelled} {
 		if got := turnDiagnosticFailure(sessions.Turn{Status: status, Outcome: json.RawMessage(`{"error_code":"engine_failed","engine_error_code":"authentication_error"}`)}); got != nil {
 			t.Fatal(status, got)
@@ -157,7 +167,8 @@ func TestPublicTurnErrorFollowsDiagnosticClassification(t *testing.T) {
 		`{"error_code":"model_provider_required"}`:                                                             "internal_error",
 		`{"error_code":"execution_unavailable"}`:                                                               "internal_error",
 		`{"error_code":"event_persistence_failed"}`:                                                            "internal_error",
-		``: "internal_error",
+		`{"error_code":"artifact_too_large"}`:                                                                  "sandbox_error",
+		``:                                                                                                     "internal_error",
 	} {
 		got := publicTurnError(turnDiagnosticFailure(sessions.Turn{Status: sessions.TurnFailed, Outcome: json.RawMessage(outcome)}).Code)
 		if got.Code != want || got.Message == "" || strings.Contains(got.Message, "canary") {
