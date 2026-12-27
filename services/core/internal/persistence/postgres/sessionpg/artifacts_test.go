@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MiniMax-AI/OpenAgentCore/internal/agentdaemon/proto"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/pgtest"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/persistence/postgres/pgunit"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
@@ -85,6 +88,18 @@ func (artifactReadError) Read([]byte) (int, error) { return 0, io.ErrUnexpectedE
 
 // A rejected or unauthorized export leaves no content and no Artifact. The
 // database is isolated because the check counts every large object.
+// The schema admits every Artifact the export protocol admits.
+func TestArtifactSizeConstraintMatchesTheExportBound(t *testing.T) {
+	pool := pgtest.Open(t)
+	var definition string
+	if err := pool.QueryRow(t.Context(), `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'session_artifacts_size_bytes_check'`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	if want := "(size_bytes <= " + strconv.FormatInt(proto.WorkspaceExportFileBytes, 10) + ")"; !strings.Contains(definition, want) {
+		t.Fatalf("constraint %s, want %s", definition, want)
+	}
+}
+
 func TestArtifactStagingStoresNothingItRejects(t *testing.T) {
 	pool := pgtest.OpenIsolated(t, nil)
 	_, service := stagingService(t, pool)
