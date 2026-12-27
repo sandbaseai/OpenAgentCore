@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -13,6 +14,10 @@ import (
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sessions"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/workspacefs"
 )
+
+// errInputQueued reports an input reserved while the Worker drains: it is not
+// admitted yet, and the next execution owner admits it before its deadline.
+var errInputQueued = fmt.Errorf("%w: the input stays queued for the next execution owner", ErrExecutionUnavailable)
 
 var (
 	ErrEnvironmentInputExpired   = errors.New("environment input expired before admission")
@@ -146,7 +151,7 @@ func (w *Worker) submitEnvironmentInputs(ctx context.Context, session sessions.S
 		case <-w.draining:
 			// A draining Worker admits nothing; the reservation stays pending
 			// for the next execution owner until its deadline.
-			return nil, ErrExecutionUnavailable
+			return nil, errInputQueued
 		case <-ticker.C:
 			pollWakeups++
 			lastWake = "poll"

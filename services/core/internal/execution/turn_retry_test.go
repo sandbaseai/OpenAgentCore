@@ -43,6 +43,9 @@ func TestDecideRetryClasses(t *testing.T) {
 		{"context length", engineFailure("context_length_exceeded", ""), false, ""},
 		{"cancelled", Result{ErrorCode: "cancelled"}, false, ""},
 		{"disconnected", Result{ErrorCode: "device_disconnected"}, false, ""},
+		{"interrupted at the drain deadline", Result{ErrorCode: "execution_interrupted"}, true, "execution_interrupted"},
+		{"output too large", Result{ErrorCode: "artifact_too_large"}, false, ""},
+		{"capture failed", Result{ErrorCode: "artifact_capture_failed"}, false, ""},
 		{"runtime connection closed", Result{ErrorCode: "event_stream_incomplete", EventStreamError: "connection_closed"}, true, "runtime_disconnected"},
 		{"event window exceeded", Result{ErrorCode: "event_stream_incomplete", EventStreamError: "event_window_exceeded"}, false, ""},
 		{"subscription failed", Result{ErrorCode: "event_stream_incomplete", EventStreamError: "subscription_failed"}, false, ""},
@@ -137,8 +140,8 @@ func (f *fakeRetryHost) GetSession(context.Context, string, string) (sessions.Se
 	return sessions.Session{LastTurn: latest}, f.err
 }
 
-func (f *fakeRetryHost) ListTurnInputs(context.Context, string, string, string, int64, int) ([]sessions.TurnInput, error) {
-	return f.inputs, nil
+func (f *fakeRetryHost) ListTurnInputs(ctx context.Context, _, _, _ string, _ int64, _ int) ([]sessions.TurnInput, error) {
+	return f.inputs, ctx.Err()
 }
 
 func (f *fakeRetryHost) SubmitInputs(_ context.Context, _, _, key string, inputs []sessions.Input) ([]sessions.InputReceipt, error) {
@@ -161,6 +164,23 @@ func TestAutoRetrySubmitsOnceWithStableKey(t *testing.T) {
 		t.Fatal(host.keys, waited)
 	}
 	if strings.Contains(host.texts[0], "secret-body") || !strings.Contains(host.texts[0], "[auto-retry 1/3]") {
+		t.Fatal(host.texts[0])
+	}
+}
+
+// A Turn the stopping Worker interrupted is resubmitted before Run returns,
+// although the Worker's context has ended, and without a backoff.
+func TestStoppingWorkerQueuesRetryBeforeItExits(t *testing.T) {
+	turn := failedTurn(t, Result{ErrorCode: "execution_interrupted"})
+	host := &fakeRetryHost{latest: []sessions.Turn{turn}}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	started := time.Now()
+	retryFailedTurn(stopped, host, "tenant", turn, 3, true)
+	if len(host.keys) != 1 || host.keys[0] != "auto-retry:turn-1" || time.Since(started) >= retryBackoff[0] {
+		t.Fatal("stopping retry", host.keys, time.Since(started))
+	}
+	if !strings.Contains(host.texts[0], "execution_interrupted") {
 		t.Fatal(host.texts[0])
 	}
 }
