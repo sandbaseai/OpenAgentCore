@@ -290,7 +290,10 @@ class Provider:
         # The allocation flock excludes any still-running local Create helper.
         # A matching actual VM proves the original request reached allocation.
         known = bool((self.receipt.data or {}).get('ids'))
-        if not known and not (self.receipt.data or {}).get('settled'):
+        # Create commits its receipt under this lock before any SDK call, and
+        # discovery records every labelled sandbox, so a still-absent receipt
+        # proves Create never reached E2B.
+        if not known and not (self.receipt.data or {}).get('settled') and self.receipt.data is not None:
             raise Failure('unconfirmed')
         for cloud in found:
             Sandbox.kill(cloud.sandbox_id, **self.options())

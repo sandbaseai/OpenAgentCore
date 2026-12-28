@@ -207,10 +207,10 @@ func (r *runtimeLifecycle) idleCompute(ctx context.Context, p sandbox.SandboxPro
 }
 
 // releaseLostCompute settles a settled running incarnation that its owning
-// node reports absent, stopped or crashed. Only exact cleanup of that
-// incarnation, with no live Runtime, no other compute intent and a Session
-// that can continue on new compute, releases ownership; every other case
-// returns the observation's error.
+// node reports absent, stopped or crashed, with no live Runtime and no other
+// compute intent. A Session that can continue on new compute keeps running
+// after exact cleanup of that incarnation; any other ends as at ordinary
+// expiry. Every other case returns the observation's error.
 func (r *runtimeLifecycle) releaseLostCompute(ctx context.Context, p sandbox.SandboxProvider, owner deployment.Allocation, state runtimeCompute, observed error) error {
 	if !owner.CreateSettled || owner.State != "running" || state.Current.ID == "" || state.Target != nil || state.Snapshot != nil || state.SuspendID != "" || state.RestoreID != "" || state.Rollback {
 		return observed
@@ -231,11 +231,11 @@ func (r *runtimeLifecycle) releaseLostCompute(ctx context.Context, p sandbox.San
 	if err != nil {
 		return err
 	}
-	if !retained {
-		return observed
-	}
 	if err := r.lease.CheckOwnership(ctx); err != nil {
 		return err
+	}
+	if !retained {
+		return r.endLostCompute(ctx, p, owner, state)
 	}
 	if err := ignoreComputeAbsent(p.KillCompute(ctx, runtimeReference(owner), state.Current)); err != nil {
 		return err
@@ -247,6 +247,19 @@ func (r *runtimeLifecycle) releaseLostCompute(ctx context.Context, p sandbox.San
 	r.clearRuntimeState(released)
 	r.freedSlot()
 	return nil
+}
+
+// endLostCompute ends an allocation whose confirmed-lost incarnation cannot be
+// replaced. Nothing that could still run remains, so retaining ownership would
+// only repeat the observation: cleanup fails a live Environment as at ordinary
+// expiry and releases the allocation once KillCompute confirms the absence.
+func (r *runtimeLifecycle) endLostCompute(ctx context.Context, p sandbox.SandboxProvider, owner deployment.Allocation, state runtimeCompute) error {
+	pending, err := r.deployment.RequestCleanup(ctx, owner)
+	if err != nil {
+		return err
+	}
+	r.clearRuntimeState(pending)
+	return r.cleanupCompute(ctx, p, pending, state)
 }
 
 func (r *runtimeLifecycle) captureCompute(ctx context.Context, p sandbox.SandboxProvider, owner deployment.Allocation, state runtimeCompute, observeOnly bool) (err error) {
