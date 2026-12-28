@@ -43,4 +43,9 @@ func TestCapacityWindowIsConfigurableAndEntriesExpire(t *testing.T) {
 	if _, found := r.deferred["a"]; found {
 		t.Fatal("stale deferral retained")
 	}
+	// A retry revisited long after its window ends the window instead of
+	// starting a new one.
+	if _, retry := r.recordCapacity("b", 0, now.Add(time.Hour)); retry {
+		t.Fatal("a late retry restarted its window")
+	}
 }

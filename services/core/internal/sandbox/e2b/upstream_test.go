@@ -33,27 +33,29 @@ func createBootstrap(r sandbox.Reference) sandbox.Bootstrap {
 func TestGateHonorsRetryAfterAndBacksOffWithoutIt(t *testing.T) {
 	now := time.Now()
 	g := &upstreamGate{}
-	if g.admit(now) != 0 {
+	wait, ticket := g.admit(now)
+	if wait != 0 || ticket.probe {
 		t.Fatal("an unrefused API is closed")
 	}
-	if cooldown := g.settle(true, true, 30*time.Second, now); cooldown != 30*time.Second {
+	if cooldown := g.settle(ticket, true, true, 30*time.Second, now); cooldown != 30*time.Second {
 		t.Fatal("Retry-After not honored", cooldown)
 	}
-	if wait := g.admit(now.Add(10 * time.Second)); wait != 20*time.Second {
+	if wait, _ := g.admit(now.Add(10 * time.Second)); wait != 20*time.Second {
 		t.Fatal("cooldown not shared", wait)
 	}
 	g = &upstreamGate{}
 	var previous time.Duration
 	for i, step := range cooldownBackoff {
-		cooldown := g.settle(true, true, 0, now)
+		cooldown := g.settle(gateTicket{}, true, true, 0, now)
 		// The gate keeps the longest cooldown; each step lies within its jitter.
 		if cooldown < previous || cooldown > step*12/10 || cooldown < min(step*8/10, previous) && i > 0 {
 			t.Fatal("step", i, cooldown)
 		}
 		previous = cooldown
 	}
-	g.settle(false, true, 0, now.Add(time.Hour))
-	if g.strikes != 0 || g.admit(now.Add(time.Hour)) != 0 {
+	_, probe := g.admit(now.Add(time.Hour))
+	g.settle(probe, false, true, 0, now.Add(time.Hour))
+	if wait, next := g.admit(now.Add(time.Hour)); g.strikes != 0 || wait != 0 || next.probe {
 		t.Fatal("an answered probe did not reopen the API")
 	}
 }
@@ -61,19 +63,47 @@ func TestGateHonorsRetryAfterAndBacksOffWithoutIt(t *testing.T) {
 func TestGateAdmitsOneProbeAfterCooldown(t *testing.T) {
 	now := time.Now()
 	g := &upstreamGate{}
-	g.settle(true, true, time.Second, now)
+	g.settle(gateTicket{}, true, true, time.Second, now)
 	later := now.Add(time.Minute)
-	if g.admit(later) != 0 {
+	wait, probe := g.admit(later)
+	if wait != 0 || !probe.probe {
 		t.Fatal("probe refused")
 	}
-	if g.admit(later) == 0 {
+	if wait, _ := g.admit(later); wait == 0 {
 		t.Fatal("a second call ran beside the probe")
 	}
 	// A probe without an API answer, such as a helper that did not start,
 	// keeps the refusal count and lets the next caller probe.
-	g.settle(false, false, 0, later)
-	if g.strikes != 1 || g.admit(later) != 0 {
+	g.settle(probe, false, false, 0, later)
+	if wait, next := g.admit(later); g.strikes != 1 || wait != 0 || !next.probe {
 		t.Fatal("unanswered probe changed the refusal state")
+	}
+}
+
+// A call admitted before a refusal, or a probe that a later refusal overtook,
+// never reopens the API or releases another probe.
+func TestGateReopensOnlyForTheCurrentProbe(t *testing.T) {
+	now := time.Now()
+	g := &upstreamGate{}
+	_, early := g.admit(now)
+	g.settle(gateTicket{}, true, true, 0, now)
+	g.settle(early, false, true, 0, now)
+	if g.strikes != 1 {
+		t.Fatal("a call admitted before the refusal reopened the API")
+	}
+	later := now.Add(time.Minute)
+	_, probe := g.admit(later)
+	// Another call admitted before the probe is refused while the probe runs.
+	g.settle(early, true, true, 0, later)
+	if wait, _ := g.admit(later.Add(time.Minute)); wait == 0 {
+		t.Fatal("a refusal beside the probe released the probe slot")
+	}
+	g.settle(probe, false, true, 0, later)
+	if g.strikes != 2 {
+		t.Fatal("a probe overtaken by a refusal reopened the API")
+	}
+	if wait, next := g.admit(later.Add(time.Minute)); wait != 0 || !next.probe {
+		t.Fatal("the next caller is not the probe")
 	}
 }
 

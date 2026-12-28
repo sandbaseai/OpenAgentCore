@@ -55,7 +55,9 @@ func (e *ExecutionOperations) ReserveAllocation(ctx context.Context, key Allocat
 			return nil
 		}
 		if found {
-			allowed, err := tx.CanReplaceAllocation()
+			// A live Environment that never connected released its allocation
+			// only for a capacity-refused Create; nothing was retained.
+			allowed, err := tx.CanReplaceAllocation(environment.Status == "pending")
 			if err != nil {
 				return err
 			}
