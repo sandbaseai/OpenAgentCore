@@ -14,9 +14,13 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import threading
+import traceback
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+
+from runtime_uploads import parallel_parts
 
 
 class BundlePermissionsTest(unittest.TestCase):
@@ -114,7 +118,7 @@ class BundlePermissionsTest(unittest.TestCase):
                 factory.build.side_effect = build
                 original_mask = os.umask(mask)
                 try:
-                    with patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory)}), \
+                    with patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory), 'e2b.template_sync': SimpleNamespace(main=Mock())}), \
                             patch.dict(os.environ, {'OAC_DEV_HOME': str(root / 'state')}), \
                             patch.object(sys, 'argv', ['build-template.py', '--image', 'sha256:fixture',
                                 '--name', 'fixture', '--api-key-file', str(key), '--output', str(output)] +
@@ -139,7 +143,7 @@ class ComputeProfileTest(unittest.TestCase):
     def test_invalid_profile_fails_before_docker_or_provider(self):
         for profile in ('', '4c2g', '8c8g', '4c8g;command'):
             factory = Mock()
-            with self.subTest(profile=profile), patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory)}), \
+            with self.subTest(profile=profile), patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory), 'e2b.template_sync': SimpleNamespace(main=Mock())}), \
                     patch.object(sys, 'argv', ['build-template.py', '--image', 'sha256:fixture',
                         '--name', 'fixture', '--api-key-file', '/private/key', '--output', '/private/result',
                         '--compute-profile', profile]), patch('subprocess.check_output') as docker, \
@@ -229,6 +233,62 @@ class ComputeProfileTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, 'verified allocation receipt'):
                         exec(code, namespace)
+
+
+class PartTests(unittest.TestCase):
+    def test_parallel_batch_and_cached_tail(self):
+        sdk = Mock()
+        barrier = threading.Barrier(4, timeout=5)
+        done = []
+
+        def upload(client, name, **kwargs):
+            if name < 'runtime.part0004':
+                barrier.wait()
+            done.append(name)
+
+        sdk.upload_file.side_effect = upload
+        sdk.trigger_build.side_effect = lambda: sorted(done)
+        original = sdk.upload_file, sdk.trigger_build
+        names = [f'runtime.part{i:04d}' for i in range(5)]
+        with contextlib.redirect_stdout(io.StringIO()), parallel_parts(sdk):
+            for name in names:
+                sdk.upload_file(None, name, headers={'x': 'fixture'})
+            self.assertEqual(sdk.trigger_build(), names)
+        self.assertEqual((sdk.upload_file, sdk.trigger_build), original)
+        original[1].assert_called_once()
+        self.assertEqual(original[0].call_count, 5)
+
+    def test_upload_tracebacks_hide_signed_urls(self):
+        for name in ('init.py', 'runtime.tar.gz', 'runtime.part0000'):
+            sdk = Mock()
+            sdk.upload_file.side_effect = ValueError('https://invalid.example/?signed=private-url')
+            with self.subTest(name=name):
+                try:
+                    with parallel_parts(sdk):
+                        sdk.upload_file(None, name)
+                        sdk.trigger_build()
+                except RuntimeError:
+                    self.assertNotIn('private-url', traceback.format_exc())
+                else:
+                    self.fail('Expected a sanitized upload failure')
+                sdk.trigger_build.assert_not_called()
+
+    def test_failure_stops_before_metadata_or_trigger(self):
+        for flush in ('metadata', 'trigger', 'log'):
+            sdk = Mock()
+            sdk.upload_file.side_effect = ValueError('private-url')
+            original = sdk.upload_file, sdk.trigger_build
+            with self.subTest(flush=flush), self.assertRaisesRegex(RuntimeError, '^Upload failed for runtime.part0001$'):
+                with parallel_parts(sdk) as log:
+                    sdk.upload_file(None, 'runtime.part0001')
+                    if flush == 'metadata':
+                        sdk.upload_file(None, 'init.py')
+                    if flush == 'log':
+                        log(Mock(message='All file uploads completed'))
+                    sdk.trigger_build()
+            self.assertEqual((sdk.upload_file, sdk.trigger_build), original)
+            original[0].assert_called_once()
+            original[1].assert_not_called()
 
 
 if __name__ == '__main__':
