@@ -7,20 +7,8 @@ apt-get install -y --no-install-recommends ca-certificates curl unzip zip xz-uti
   libgl1 libegl1 libx11-6 libxi6 libxrender1 libxfixes3 libxxf86vm1 libxkbcommon0 libsm6 libgomp1 \
   fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji fonts-liberation
 cd /opt/oac-creative
+sh /opt/oac-creative/install-blender.sh
 if [ "${1:-}" != "--system-only" ]; then
-  # Some build networks cannot reach the primary distribution host.
-  blender_sha=cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e
-  for base in https://download.blender.org/release https://mirrors.ocf.berkeley.edu/blender/release https://ftp.halifax.rwth-aachen.de/blender/release; do
-    if curl -fsSL --proto '=https' --connect-timeout 15 --max-time 240 -o blender.tar.xz "$base/Blender5.2/blender-5.2.6-linux-x64.tar.xz" &&
-        printf '%s  blender.tar.xz\n' "$blender_sha" | sha256sum -c -; then
-      break
-    fi
-    rm -f blender.tar.xz
-  done
-  test -f blender.tar.xz || { echo 'No verified Blender archive available' >&2; exit 1; }
-  mkdir blender
-  tar -xJf blender.tar.xz --strip-components=1 -C blender
-  rm blender.tar.xz
   python3 -m venv mcp
   mcp/bin/pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r blender.lock
   npm ci --omit=dev --ignore-scripts --no-audit --no-fund
