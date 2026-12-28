@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 
 from e2b import Template
-from e2b.template_sync import main as sdk
+from e2b.template_sync import build_api, main as sdk
 from runtime_uploads import parallel_parts
 from helper_contract_generated import SUSPEND_CONTROL_FILE
 
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(dir=state) as temporary:
     if check_blender:
         template = template.run_cmd('/opt/oac-creative/mcp/bin/python /opt/oac-creative/check_blender.py',
                                     user='runtime')
-    with parallel_parts(sdk) as log:
+    with parallel_parts(sdk, build_api) as log:
         result = Template.build(template, name=args.name, cpu_count=cpu_count, memory_mb=memory_mb,
                                 on_build_logs=log, api_key=args.api_key_file.read_text().strip())
     report = {'template': result.template_id + ':' + result.build_id, 'image': image['Id'],

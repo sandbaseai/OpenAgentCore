@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from runtime_uploads import parallel_parts
+from runtime_uploads import parallel_parts, stable_stream
 
 
 class BundlePermissionsTest(unittest.TestCase):
@@ -118,7 +118,7 @@ class BundlePermissionsTest(unittest.TestCase):
                 factory.build.side_effect = build
                 original_mask = os.umask(mask)
                 try:
-                    with patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory), 'e2b.template_sync': SimpleNamespace(main=Mock())}), \
+                    with patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory), 'e2b.template_sync': SimpleNamespace(main=Mock(), build_api=Mock())}), \
                             patch.dict(os.environ, {'OAC_DEV_HOME': str(root / 'state')}), \
                             patch.object(sys, 'argv', ['build-template.py', '--image', 'sha256:fixture',
                                 '--name', 'fixture', '--api-key-file', str(key), '--output', str(output)] +
@@ -143,7 +143,7 @@ class ComputeProfileTest(unittest.TestCase):
     def test_invalid_profile_fails_before_docker_or_provider(self):
         for profile in ('', '4c2g', '8c8g', '4c8g;command'):
             factory = Mock()
-            with self.subTest(profile=profile), patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory), 'e2b.template_sync': SimpleNamespace(main=Mock())}), \
+            with self.subTest(profile=profile), patch.dict(sys.modules, {'e2b': SimpleNamespace(Template=factory), 'e2b.template_sync': SimpleNamespace(main=Mock(), build_api=Mock())}), \
                     patch.object(sys, 'argv', ['build-template.py', '--image', 'sha256:fixture',
                         '--name', 'fixture', '--api-key-file', '/private/key', '--output', '/private/result',
                         '--compute-profile', profile]), patch('subprocess.check_output') as docker, \
@@ -236,6 +236,56 @@ class ComputeProfileTest(unittest.TestCase):
 
 
 class PartTests(unittest.TestCase):
+    def test_stable_part_preserves_content_and_mode(self):
+        def original(name, root, ignores, follow, compress):
+            self.assertFalse(compress)
+            result = tempfile.TemporaryFile()
+            with tarfile.open(fileobj=result, mode='w') as archive:
+                archive.add(Path(root) / name, arcname=name)
+            result.seek(0)
+            return result
+
+        with tempfile.TemporaryDirectory() as root:
+            part = Path(root) / 'runtime.part0002'
+            part.write_bytes(b'part')
+            part.chmod(0o640)
+            stream = stable_stream(original)
+            for compress in (True, False):
+                bodies = []
+                for stamp in (12345.5, 98765.5):
+                    os.utime(part, (stamp, stamp))
+                    with stream(part.name, root, [], False, compress) as f:
+                        bodies.append(f.read())
+                        f.seek(0)
+                        with tarfile.open(fileobj=f) as archive:
+                            self.assertEqual(archive.getmember(part.name).mode, 0o640)
+                            self.assertEqual(archive.extractfile(part.name).read(), b'part')
+                self.assertEqual(*bodies)
+
+    @patch('runtime_uploads.time.sleep')
+    def test_retry_only_one_explicit_503(self, sleep):
+        def failed(code):
+            inner = Exception()
+            inner.response = SimpleNamespace(status_code=code)
+            exc = RuntimeError()
+            exc.__context__ = inner
+            return exc
+
+        for status, recover in ((503, True), (503, False), (409, False), (400, False)):
+            sdk = Mock()
+            api = Mock()
+            original = api.tar_file_stream
+            sdk.upload_file.side_effect = [failed(status), None if recover else failed(status)]
+            with self.subTest(status=status, recover=recover), contextlib.redirect_stdout(io.StringIO()):
+                with contextlib.nullcontext() if recover else self.assertRaises(RuntimeError):
+                    with parallel_parts(sdk, api):
+                        sdk.upload_file(None, 'runtime.part0002')
+                        sdk.trigger_build()
+                self.assertEqual(sdk.upload_file.call_count, 2 if status == 503 else 1)
+                self.assertEqual(sdk.trigger_build.call_count, int(recover))
+                self.assertIs(api.tar_file_stream, original)
+        self.assertEqual(sleep.call_count, 2)
+
     def test_parallel_batch_and_cached_tail(self):
         sdk = Mock()
         barrier = threading.Barrier(4, timeout=5)
@@ -250,7 +300,7 @@ class PartTests(unittest.TestCase):
         sdk.trigger_build.side_effect = lambda: sorted(done)
         original = sdk.upload_file, sdk.trigger_build
         names = [f'runtime.part{i:04d}' for i in range(5)]
-        with contextlib.redirect_stdout(io.StringIO()), parallel_parts(sdk):
+        with contextlib.redirect_stdout(io.StringIO()), parallel_parts(sdk, Mock()):
             for name in names:
                 sdk.upload_file(None, name, headers={'x': 'fixture'})
             self.assertEqual(sdk.trigger_build(), names)
@@ -264,7 +314,7 @@ class PartTests(unittest.TestCase):
             sdk.upload_file.side_effect = ValueError('https://invalid.example/?signed=private-url')
             with self.subTest(name=name):
                 try:
-                    with parallel_parts(sdk):
+                    with parallel_parts(sdk, Mock()):
                         sdk.upload_file(None, name)
                         sdk.trigger_build()
                 except RuntimeError:
@@ -279,7 +329,7 @@ class PartTests(unittest.TestCase):
             sdk.upload_file.side_effect = ValueError('private-url')
             original = sdk.upload_file, sdk.trigger_build
             with self.subTest(flush=flush), self.assertRaisesRegex(RuntimeError, '^Upload failed for runtime.part0001$'):
-                with parallel_parts(sdk) as log:
+                with parallel_parts(sdk, Mock()) as log:
                     sdk.upload_file(None, 'runtime.part0001')
                     if flush == 'metadata':
                         sdk.upload_file(None, 'init.py')
