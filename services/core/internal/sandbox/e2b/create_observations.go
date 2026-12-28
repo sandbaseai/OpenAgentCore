@@ -56,6 +56,30 @@ func parseStageObservations(raw []byte, event string) []createObservation {
 	return out
 }
 
+// parseUpstreamStatus returns the helper's single reported E2B API status, or
+// nil. Only the exact event with one integer HTTP status in 300..599 counts.
+func parseUpstreamStatus(raw []byte) any {
+	var status any
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		if len(line) > 64 || !bytes.Contains(line, []byte(`"e2b_helper_upstream"`)) {
+			continue
+		}
+		var value struct {
+			Event  string `json:"event"`
+			Status *int   `json:"status"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(line))
+		decoder.DisallowUnknownFields()
+		var extra any
+		if decoder.Decode(&value) != nil || decoder.Decode(&extra) != io.EOF || value.Event != "e2b_helper_upstream" ||
+			value.Status == nil || *value.Status < 300 || *value.Status > 599 || status != nil {
+			return nil
+		}
+		status = *value.Status
+	}
+	return status
+}
+
 func observeHelperStages(ctx context.Context, q Request, raw []byte) {
 	for _, value := range parseStageObservations(raw, "e2b_helper_stage") {
 		obslog.Ctx(ctx).Info("e2b helper stage", "stage", value.Stage, "operation", q.Operation,

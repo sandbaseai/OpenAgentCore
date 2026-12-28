@@ -241,6 +241,19 @@ class ProviderTest(Fixture):
         self.api.kill.assert_not_called()
         self.assertEqual(self.record()['status'], 'killed')
 
+    def test_missing_recorded_sandbox_reports_upstream_not_found(self):
+        import state
+        self.call('create')
+        state.upstream_status(reset=True)
+        self.api.get_info.side_effect = SandboxNotFoundException()
+        self.assertEqual(self.call('inspect')['Info']['State'], 'absent')
+        self.assertEqual(state.upstream_status(reset=True), 404)
+        self.api.get_info.side_effect = None
+        self.api.kill.return_value = False
+        self.api.kill.side_effect = lambda *args, **kwargs: (setattr(self.api.get_info, 'side_effect', SandboxNotFoundException()), False)[1]
+        self.assertEqual(self.call('kill')['ErrorCode'], '')
+        self.assertEqual(state.upstream_status(reset=True), 404)
+
     def test_explicit_rejected_create_has_successful_absence_proof(self):
         self.api.create.side_effect = AuthenticationException('secret diagnostic')
         self.assertTrue(self.call('create')['Info']['CreateSettled'])

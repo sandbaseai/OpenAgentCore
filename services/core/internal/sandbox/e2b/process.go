@@ -30,6 +30,9 @@ func (p *ProcessCaller) Call(ctx context.Context, q Request) (response Response,
 	helperStarted := false
 	var requestMarshalMS, commandSetupMS, processStartMS, callerWaitMS any
 	var processWaitMS, fenceReleaseMS, observationParseMS, responseDecodeMS any
+	// upstream_status is the helper's latest non-success E2B API HTTP status;
+	// error_code is the helper's typed outcome. Neither carries SDK text.
+	var upstreamStatus any
 	defer func() {
 		status := "ok"
 		switch {
@@ -41,6 +44,7 @@ func (p *ProcessCaller) Call(ctx context.Context, q Request) (response Response,
 			status = "error"
 		}
 		obslog.Ctx(ctx).Info("e2b helper call", "operation", q.Operation, "duration_ms", float64(time.Since(started).Microseconds())/1000, "status", status, "helper_started", helperStarted, "environment_id", q.Reference.EnvironmentID, "allocation_id", q.Reference.AllocationID,
+			"error_code", response.ErrorCode, "upstream_status", upstreamStatus,
 			"request_marshal_ms", requestMarshalMS, "command_setup_ms", commandSetupMS,
 			"process_start_ms", processStartMS, "caller_wait_ms", callerWaitMS,
 			"process_wait_ms", processWaitMS, "fence_release_ms", fenceReleaseMS,
@@ -110,6 +114,7 @@ func (p *ProcessCaller) Call(ctx context.Context, q Request) (response Response,
 		if !stderr.exceeded {
 			parseStarted := time.Now()
 			observeHelperStages(ctx, q, stderr.Bytes())
+			upstreamStatus = parseUpstreamStatus(stderr.Bytes())
 			observationParseMS = float64(time.Since(parseStarted).Microseconds()) / 1000
 		}
 		if err != nil || stdout.exceeded || stderr.exceeded {

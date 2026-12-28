@@ -1,7 +1,7 @@
 ---
 title: "运维"
 source: docs/getting-started/operations.md
-source_hash: 1e30b90422f7a8c0325391884b2b50c0ef850a0812f33d696ca54c68972b3931
+source_hash: c66e0f2de8c31dcbd1c6db17d73bc7d074bfe9fac0e97733b843c38bd3431a50
 ---
 
 Core 安装运维人员的日常任务：`oac` 命令、服务健康状态、Core 密钥、备份和卸载。节点有[专门的指南](./nodes.md)，[故障排查](./troubleshooting.md)列出了安装程序和访问方面的提示信息。设置见[配置参考](../configuration.md)。
@@ -257,7 +257,7 @@ docker compose -p <project> down --volumes --remove-orphans
 
 每轮生命周期协调在调用者 Trace 上使用新 span，没有 Trace 时创建后台 Trace。同一 trace/span 关联 `runtime reconciliation started`、`runtime_gate_wait`、`runtime_inventory`、各个 `runtime_observe` 和 `runtime_provision`、`runtime_pending_inventory`、`runtime_pending` 与 `runtime_reconcile_total`，包括 `node_id` 为空的直接 Provider 扫描。`runtime_inventory` 测量每次 allocation 页查询，`refill` 区分可选的回绕页；查询失败时 `allocation_count` 为 null，而不是空页。`runtime_pending_inventory` 测量待处理页查询；`runtime_pending` 包括该查询及返回候选的供给尝试，查询失败时 `candidate_count` 为 null，`attempted_count` 只统计开始尝试数，不代表成功数。`runtime_reconcile_total` 在获取 gate 前开始，每次返回都结束，包括空页和错误；原有非空页 `runtime_reconcile` 保留较窄区间。扫描成功仍可能含失败的单实例观察，需要查看各阶段状态。同轮身份能够证明旧实例观察是否先于 pending 供给；不同轮次仅时间重叠不能证明阻塞。跟踪不改变扫描顺序、公平性或取消语义。
 
-`e2b helper call` 测量已验证的 Go helper 调用，从请求序列化前到调用者返回。固定且可空的字段测量实际调用：`request_marshal_ms` 为请求序列化，`command_setup_ms` 为命令/环境/stdio 配置，`process_start_ms` 为 Start（包括失败），`caller_wait_ms` 为等待完成通知或取消，`process_wait_ms` 为原 Wait 调用，`fence_release_ms` 为存在 fence 时原 child-fence 释放 callback，`observation_parse_ms` 为有界 stderr 过滤与转发，`response_decode_ms` 为响应解码、校验及 trailing-data 检查。Wait 包含剩余子进程执行和输出管道 drain，不只是退出。子进程计时仅经原完成通道传给调用者；未收到完成通知先取消时，Wait/fence/parse/decode 均为 null，即使后台随后排空。不存在 fence 或未到达边界为 null，不是实测零。调用前验证拒绝维持原行为。日志包含已验证 `operation`、`helper_started`、有限状态及 allocation/environment ID，不含路径、输入或原始错误。
+`e2b helper call` 测量已验证的 Go helper 调用，从请求序列化前到调用者返回。固定且可空的字段测量实际调用：`request_marshal_ms` 为请求序列化，`command_setup_ms` 为命令/环境/stdio 配置，`process_start_ms` 为 Start（包括失败），`caller_wait_ms` 为等待完成通知或取消，`process_wait_ms` 为原 Wait 调用，`fence_release_ms` 为存在 fence 时原 child-fence 释放 callback，`observation_parse_ms` 为有界 stderr 过滤与转发，`response_decode_ms` 为响应解码、校验及 trailing-data 检查。Wait 包含剩余子进程执行和输出管道 drain，不只是退出。子进程计时仅经原完成通道传给调用者；未收到完成通知先取消时，Wait/fence/parse/decode 均为 null，即使后台随后排空。不存在 fence 或未到达边界为 null，不是实测零。调用前验证拒绝维持原行为。日志包含已验证 `operation`、`helper_started`、有限状态、helper 的类型化 `error_code`（成功或未解码出响应时为空）、`upstream_status`（helper 观察到的最近一次非成功 E2B API HTTP 状态，例如沙箱已不存在时为 `404`、限流时为 `429`；没有或仅发生传输失败时为 null）及 allocation/environment ID，不含路径、输入或原始错误。
 
 仅收到子进程完成通知且 stderr 未超限时，Core 转发最多四条 `e2b helper stage`：`helper_startup` 从 Python main 模块首个单调时钟起，到导入、读取请求及 Provider 构造完成；`helper_execute` 覆盖 `Provider.execute`，包括本地 receipt 锁、SDK 工作及分类结果处理；`helper_response_serialize` 覆盖响应 JSON 编码、校验/大小检查和原有 fallback 编码；`helper_stdout_write` 覆盖原 stdout write 调用返回。序列化或写出成功不表示 provider 执行成功；write 返回也不证明 flush 或父端收到，本轮不新增 flush。已执行但失败的边界记录 `completed=false`，不带错误正文；未执行边界不输出记录。原 `--check` 提前返回路径不补造响应序列化/写出阶段。诊断 sink 失败不会替换权威响应或 stdout 异常。
 

@@ -17,6 +17,29 @@ class Failure(Exception):
         self.code = code
 
 
+_upstream = {'status': None}
+
+
+def record_upstream(value):
+    """Keep the latest non-success E2B API status for the parent's call log.
+
+    Accepts an HTTP status, an SDK response or an SDK exception; anything else,
+    including transport failures without a status, records nothing."""
+    status = value if type(value) is int else getattr(value, 'status_code', None)
+    if status is None:
+        status = {'AuthenticationException': 401, 'RateLimitException': 429,
+                  'ServiceBusyException': 503}.get(type(value).__name__)
+    if type(status) is int and 300 <= status <= 599:
+        _upstream['status'] = status
+
+
+def upstream_status(reset=False):
+    status = _upstream['status']
+    if reset:
+        _upstream['status'] = None
+    return status
+
+
 def fsync_directory(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
