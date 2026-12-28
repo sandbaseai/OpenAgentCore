@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import textwrap
 import threading
+import traceback
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -256,6 +257,21 @@ class PartTests(unittest.TestCase):
         self.assertEqual((sdk.upload_file, sdk.trigger_build), original)
         original[1].assert_called_once()
         self.assertEqual(original[0].call_count, 5)
+
+    def test_upload_tracebacks_hide_signed_urls(self):
+        for name in ('init.py', 'runtime.tar.gz', 'runtime.part0000'):
+            sdk = Mock()
+            sdk.upload_file.side_effect = ValueError('https://invalid.example/?signed=private-url')
+            with self.subTest(name=name):
+                try:
+                    with parallel_parts(sdk):
+                        sdk.upload_file(None, name)
+                        sdk.trigger_build()
+                except RuntimeError:
+                    self.assertNotIn('private-url', traceback.format_exc())
+                else:
+                    self.fail('Expected a sanitized upload failure')
+                sdk.trigger_build.assert_not_called()
 
     def test_failure_stops_before_metadata_or_trigger(self):
         for flush in ('metadata', 'trigger', 'log'):

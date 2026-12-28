@@ -24,7 +24,10 @@ def parallel_parts(sdk):
     def submit(client, name, *args, **kwargs):
         if not isinstance(name, str) or not re.fullmatch(r'runtime\.part[0-9]{4}', name):
             drain()
-            return upload(client, name, *args, **kwargs)
+            try:
+                return upload(client, name, *args, **kwargs)
+            except Exception:
+                raise RuntimeError("Runtime file upload failed") from None
         pending.append((name, pool.submit(upload, client, name, *args, **kwargs)))
         if len(pending) == 4:
             drain()
