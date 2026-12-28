@@ -259,7 +259,7 @@ func (r *runtimeLifecycle) releaseLostCompute(ctx context.Context, p sandbox.San
 // only repeat the observation: cleanup fails a live Environment as at ordinary
 // expiry and releases the allocation once KillCompute confirms the absence.
 func (r *runtimeLifecycle) endLostCompute(ctx context.Context, p sandbox.SandboxProvider, owner deployment.Allocation, state runtimeCompute) error {
-	pending, err := r.deployment.RequestCleanup(ctx, owner)
+	pending, err := r.deployment.EndAbsentCompute(ctx, owner)
 	if err != nil {
 		return err
 	}

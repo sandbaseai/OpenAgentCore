@@ -169,6 +169,16 @@ func (e *ExecutionOperations) ReleaseLostCompute(ctx context.Context, owner Allo
 	return e.cleanup(ctx, owner, computeLost)
 }
 
+// EndAbsentCompute requests cleanup of the owner's settled running incarnation
+// after its owning node confirmed it absent, when its Session cannot continue
+// on new compute. It rechecks the compute revision and that ineligibility under
+// the Session lock, revokes the device and fails a live Environment as at
+// ordinary expiry; an eligible Session is ErrAllocationConflict and changes
+// nothing. The caller releases the allocation after confirmed cleanup.
+func (e *ExecutionOperations) EndAbsentCompute(ctx context.Context, owner Allocation) (Allocation, error) {
+	return e.cleanup(ctx, owner, computeAbsent)
+}
+
 // cleanupEvidence is the provider proof a cleanup commit consumes.
 type cleanupEvidence int
 
@@ -176,6 +186,7 @@ const (
 	cleanupRequested cleanupEvidence = iota
 	creationAbsent
 	computeLost
+	computeAbsent
 )
 
 func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evidence cleanupEvidence) (Allocation, error) {
@@ -183,10 +194,10 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 	if err != nil {
 		return Allocation{}, err
 	}
-	lost := evidence == computeLost
+	lost := evidence == computeLost || evidence == computeAbsent
 	var result Allocation
 	err = e.storage.WithAllocationCleanup(ctx, key, func(tx AllocationCleanupTx) error {
-		current, err := checkAllocation(tx, owner, lost)
+		current, err := checkAllocation(tx, owner, evidence == computeLost)
 		if err != nil {
 			return err
 		}
@@ -219,7 +230,7 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 			// Compute retention ends independently of the Session only when its
 			// initialized filesystem and native history can continue on new compute.
 			// Explicit archive/reset makes this locked eligibility check false.
-			if !retain && lost {
+			if !retain && evidence == computeLost || retain && evidence == computeAbsent {
 				return ErrAllocationConflict
 			}
 			if !retain {
@@ -230,7 +241,7 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 			return err
 		}
 		pending, err := tx.RequestCleanup(current)
-		if err != nil || evidence == cleanupRequested {
+		if err != nil || evidence == cleanupRequested || evidence == computeAbsent {
 			result = pending
 			return err
 		}
