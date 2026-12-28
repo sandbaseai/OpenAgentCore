@@ -181,6 +181,31 @@ class ProviderTest(Fixture):
         self.assertEqual(self.call('create')['ErrorCode'], 'exists')
         self.api.create.assert_called_once()
 
+    def test_kill_without_any_receipt_settles_absence(self):
+        # No receipt under the allocation lock: Create never reached E2B.
+        killed = self.call('kill')
+        self.assertEqual(killed['ErrorCode'], '')
+        self.assertEqual(killed['Info']['State'], 'absent')
+        self.assertTrue(killed['Info']['CreateSettled'])
+        self.api.kill.assert_not_called()
+        self.assertEqual(self.record()['status'], 'killed')
+        missing = self.call('inspect')
+        self.assertEqual(missing['ErrorCode'], '')
+        self.assertEqual(missing['Info']['State'], 'absent')
+        self.assertTrue(missing['Info']['CreateSettled'])
+        self.assertEqual(self.call('create')['ErrorCode'], 'exists')
+        self.api.create.assert_not_called()
+
+    def test_known_sandbox_missing_upstream_is_killed_and_compute_not_found(self):
+        self.call('create')
+        self.api.get_info.side_effect = SandboxNotFoundException()
+        compute = {'Name': 'oac-g0', 'Generation': 0, 'ID': self.cloud.sandbox_id}
+        self.request['Compute'] = compute
+        self.assertEqual(self.call('compute')['ErrorCode'], 'not_found')
+        self.assertEqual(self.call('kill_compute')['ErrorCode'], '')
+        self.api.kill.assert_not_called()
+        self.assertEqual(self.record()['status'], 'killed')
+
     def test_explicit_rejected_create_has_successful_absence_proof(self):
         self.api.create.side_effect = AuthenticationException('secret diagnostic')
         self.assertTrue(self.call('create')['Info']['CreateSettled'])
@@ -203,7 +228,9 @@ class ProviderTest(Fixture):
                 (RateLimitException('429: Rate limit exceeded - private detail'),
                  {'status': 429, 'code': 'rate_limit_exceeded', 'retry_after': 7},
                  {'Status': 429, 'Code': 'rate_limit_exceeded', 'RetryAfterSeconds': 7}),
-                (ServiceBusyException('503: busy'), {}, {'Status': 503})]:
+                (ServiceBusyException('503: busy'),
+                 {'status': 503, 'capacity': True, 'code': 'sandbox_capacity_unavailable', 'retry_after': 0},
+                 {'Status': 503, 'Code': 'sandbox_capacity_unavailable'})]:
             with self.subTest(status=expected['Status']):
                 self.reference['AllocationID'] = str(uuid4())
                 self.request['Bootstrap']['AllocationID'] = self.reference['AllocationID']
@@ -219,6 +246,36 @@ class ProviderTest(Fixture):
                 self.assertEqual(self.call('create')['ErrorCode'], 'exists')
                 self.assertEqual(self.call('kill')['ErrorCode'], '')
                 self.api.create.assert_called_once()
+
+    def test_ambiguous_503_cools_down_without_settling_or_replaying_create(self):
+        import httpx
+        from e2b import Sandbox as RealSandbox
+        for body in [dict(text='<html>service unavailable</html>'),
+                     dict(json={'code': 503, 'message': 'busy'}),
+                     dict(json={'code': 503, 'message': 'busy', 'error_code': 'creation_unknown'}),
+                     dict(json={'error': 'sandbox_capacity_unavailable'})]:
+            with self.subTest(body=body):
+                self.reference['AllocationID'] = str(uuid4())
+                self.request['Bootstrap']['AllocationID'] = self.reference['AllocationID']
+                handler = Mock(return_value=httpx.Response(503, headers={'Retry-After': '3'}, **body))
+                with patch('provider.Sandbox', RealSandbox), patch.dict('sdk.refusal', clear=True), \
+                        patch('sdk._sdk_transport', return_value=httpx.MockTransport(handler)):
+                    result = self.call('create')
+                    self.assertEqual(result['ErrorCode'], 'rate_limited')
+                    self.assertEqual(result['Upstream']['RetryAfterSeconds'], 3)
+                    self.assertEqual((result['Info']['State'], result['Info']['CreateSettled']), ('unknown', False))
+                    self.assertEqual(self.call('create')['ErrorCode'], 'exists')
+                    handler.assert_called_once()
+
+    def test_explicit_capacity_refusal_settles_create(self):
+        import httpx
+        from e2b import Sandbox as RealSandbox
+        response = httpx.Response(503, json={'code': 503, 'error_code': 'sandbox_capacity_unavailable', 'message': 'busy'})
+        with patch('provider.Sandbox', RealSandbox), patch.dict('sdk.refusal', clear=True), \
+                patch('sdk._sdk_transport', return_value=httpx.MockTransport(lambda request: response)):
+            result = self.call('create')
+        self.assertEqual(result['ErrorCode'], 'rate_limited')
+        self.assertEqual((result['Info']['State'], result['Info']['CreateSettled']), ('absent', True))
 
     def test_rate_limited_kill_keeps_the_sandbox_owned(self):
         self.assertEqual(self.call('create')['ErrorCode'], '')
@@ -505,6 +562,20 @@ class CheckpointTest(Fixture):
         self.api.connect.assert_called_once()
         self.resume(snapshot)
         self.api.connect.assert_called_once()
+
+    def test_lost_receipt_cannot_prove_generation_absent_or_owned(self):
+        self.api.pause.side_effect = lambda *a, **k: self.paused()
+        snapshot = self.suspend()['State']['Snapshot']
+        self.api.connect.side_effect = lambda *a, **k: (setattr(self.cloud, 'state', 'running'), self.cloud)[1]
+        self.assertEqual(self.resume(snapshot)['ErrorCode'], '')
+        next(Path(self.temporary.name).glob('*.json')).unlink()
+        for generation in (1, 0):
+            self.request['Compute'] = self.compute(generation)
+            self.assertEqual(self.call('compute')['ErrorCode'], 'unconfirmed')
+            self.assertEqual(self.call('kill_compute')['ErrorCode'], 'unconfirmed')
+        self.request['Snapshot'] = snapshot
+        self.assertEqual(self.call('delete_snapshot')['ErrorCode'], 'unconfirmed')
+        self.api.kill.assert_not_called()
 
     def test_superseded_generation_owns_nothing(self):
         self.api.pause.side_effect = lambda *a, **k: self.paused()

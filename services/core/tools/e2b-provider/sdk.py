@@ -1,7 +1,6 @@
 """The version-pinned SDK boundary. No handwritten provider HTTP or envd RPC."""
 import base64
 import json
-import re
 import shlex
 
 import httpx
@@ -26,13 +25,12 @@ from state import Failure
 from helper_contract_generated import SDK_VERSION, MAX_OUTPUT, MAX_COMMAND_INPUT
 
 MAX_RETRY_AFTER = 3600  # Core's bound on an honored Retry-After, in seconds
-UPSTREAM_CODE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 # The refusal in the latest E2B API response; empty after an accepted one.
 refusal = {}
 
 
 def upstream_code(content):
-    """The API's own error code when its JSON body names a short identifier."""
+    """Only expose known refusal codes. Short identifiers may contain secrets."""
     try:
         body = json.loads(content[:4096])
     except ValueError:
@@ -41,10 +39,21 @@ def upstream_code(content):
         return ''
     error = body.get('error')
     nested = error if isinstance(error, dict) else {}
-    for value in (body.get('code'), error, nested.get('code'), nested.get('type')):
-        if isinstance(value, str) and UPSTREAM_CODE.fullmatch(value):
+    for value in (body.get('error_code'), body.get('code'), error, nested.get('code'), nested.get('type')):
+        if value in ('rate_limit_exceeded', 'concurrency_limit_exceeded',
+                     'sandbox_capacity_unavailable', 'sandbox_no_compatible_node'):
             return value
     return ''
+
+
+def capacity_refusal(content):
+    """Only the SDK's explicit placement refusals prove no sandbox was created."""
+    try:
+        body = json.loads(content[:4096])
+    except ValueError:
+        return False
+    return (isinstance(body, dict) and body.get('code') == 503 and isinstance(body.get('message'), str)
+            and body.get('error_code') in ('sandbox_capacity_unavailable', 'sandbox_no_compatible_node'))
 
 
 class RefusalObserver(httpx.BaseTransport):
@@ -62,6 +71,7 @@ class RefusalObserver(httpx.BaseTransport):
             code = upstream_code(response.read()) if response.status_code in (429, 503) else ''
             retry_after = parse_retry_after(response.headers.get('Retry-After'))
             refusal.update(status=response.status_code, code=code,
+                           capacity=response.status_code == 503 and capacity_refusal(response.content),
                            retry_after=min(retry_after, MAX_RETRY_AFTER) if retry_after is not None else 0)
         return response
 
@@ -260,9 +270,10 @@ def restore(material, options):
 def definitely_rejected(error):
     # These SDK classes/statuses represent an explicit refused Create. Transport
     # failures and arbitrary 5xx responses can conceal a committed allocation.
-    return (isinstance(error, (AuthenticationException, ServiceBusyException)) or
-            isinstance(error, SandboxException) and error.status_code in (400, 401, 403, 404, 422, 429) or
-            rate_limited(error))
+    status = refused_status(error)
+    return (isinstance(error, (AuthenticationException, RateLimitException)) or
+            isinstance(error, SandboxException) and error.status_code in (400, 401, 403, 404, 422) or
+            status == 429 or status == 503 and refusal.get('capacity') is True)
 
 
 def run(sandbox, command, remaining, user='runtime'):

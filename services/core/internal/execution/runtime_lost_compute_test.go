@@ -220,15 +220,12 @@ func TestConfirmedLostRunningComputeContinuesRetainedSession(t *testing.T) {
 func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 	type negative struct {
 		name     string
-		owned    bool
 		seed     []string
 		observe  func(sandbox.Compute) (sandbox.ComputeState, error)
 		killErr  error
 		livePeer bool
 		want     error
 		kills    int
-		status   string
-		initial  string
 	}
 	foreign := func(status string) func(sandbox.Compute) (sandbox.ComputeState, error) {
 		return func(c sandbox.Compute) (sandbox.ComputeState, error) {
@@ -256,10 +253,6 @@ func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 		{name: "unknown_creation", seed: []string{`UPDATE runtime_allocations SET create_settled=false WHERE id=$3`}, want: sandbox.ErrNotFound},
 		{name: "no_compute_id", seed: []string{`UPDATE runtime_allocations SET compute_state='{"current":{"Name":"old-compute"}}' WHERE id=$3`}, want: sandbox.ErrOwnership},
 		{name: "restore_intent", seed: []string{`UPDATE runtime_allocations SET compute_state='{"current":{"Name":"old-compute","ID":"old-compute-id"},"target":{"Name":"next","Generation":1},"restore_id":"attempt"}' WHERE id=$3`}, want: sandbox.ErrNotFound},
-		{name: "owned_workspace", owned: true, want: sandbox.ErrNotFound},
-		{name: "initialization_incomplete", seed: []string{`UPDATE environments SET initialization='running' WHERE id=$1`}, want: sandbox.ErrNotFound, initial: "running"},
-		{name: "terminal_environment", seed: []string{`UPDATE environments SET status='failed' WHERE id=$1`}, want: sandbox.ErrNotFound, status: "failed"},
-		{name: "native_history_undeclared", seed: []string{`UPDATE devices SET supported_agent_kinds='[{"kind":"codex","available":true,"capabilities":{}}]' WHERE id=$2`}, want: sandbox.ErrNotFound},
 		{name: "live_peer", livePeer: true, want: sandbox.ErrComputeUnconfirmed},
 		{name: "cleanup_failure", killErr: sandbox.ErrComputeUnconfirmed, want: sandbox.ErrComputeUnconfirmed, kills: 1},
 	} {
@@ -275,7 +268,7 @@ func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			f := newLostComputeFixture(t, !test.owned, test.seed...)
+			f := newLostComputeFixture(t, true, test.seed...)
 			r := f.lifecycle
 			if test.observe != nil {
 				f.provider.observe = test.observe
@@ -315,20 +308,84 @@ func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 			if f.revoked(t, f.owner.DeviceID) || len(f.provider.killed) != 2*test.kills || f.provider.creates != 1 {
 				t.Fatal("unconfirmed loss revoked or cleaned compute", f.provider.killed, f.provider.creates)
 			}
-			status := test.status
-			if status == "" {
-				status = "disconnected"
-			}
+			status := "disconnected"
 			if test.livePeer {
 				status = "connected"
-			}
-			if test.initial != "" {
-				f.assertRetained(t, status, test.initial)
-				return
 			}
 			f.assertRetained(t, status)
 		})
 	}
+}
+
+// A confirmed absence that cannot continue on new compute ends the allocation:
+// one exact KillCompute, then release, and reconciliation never observes it
+// again. A stopped or crashed incarnation that may hold files keeps ownership.
+func TestConfirmedLostUnreplaceableComputeEndsAllocation(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		owned bool
+		seed  []string
+	}{
+		{name: "owned_workspace", owned: true},
+		{name: "initialization_incomplete", seed: []string{`UPDATE environments SET initialization='running' WHERE id=$1`}},
+		{name: "terminal_environment", seed: []string{`UPDATE environments SET status='failed' WHERE id=$1`}},
+		{name: "native_history_undeclared", seed: []string{`UPDATE devices SET supported_agent_kinds='[{"kind":"codex","available":true,"capabilities":{}}]' WHERE id=$2`}},
+	} {
+		for observation, observe := range lostObservations {
+			t.Run(test.name+"_"+observation, func(t *testing.T) {
+				f := newLostComputeFixture(t, !test.owned, test.seed...)
+				f.provider.observe = observe
+				r := f.lifecycle
+				if observation != "absent" {
+					before := f.current(t)
+					if err := r.observe(t.Context(), before); !errors.Is(err, sandbox.ErrComputeUnconfirmed) {
+						t.Fatal("terminal status without absence", err)
+					}
+					if current := f.current(t); current.State != "running" || current.ComputeRevision != before.ComputeRevision || len(f.provider.killed) != 0 || f.revoked(t, f.owner.DeviceID) {
+						t.Fatal("terminal status ended the allocation", current, f.provider.killed)
+					}
+					return
+				}
+				if err := r.observe(t.Context(), f.owner); err != nil {
+					t.Fatal(err)
+				}
+				released := f.current(t)
+				if released.ID != f.owner.ID || released.State != "released" || !f.revoked(t, f.owner.DeviceID) {
+					t.Fatal("confirmed loss kept ownership", released)
+				}
+				if !slices.Equal(f.provider.killed, []sandbox.Compute{lostCompute}) || f.provider.creates != 1 {
+					t.Fatal("cleanup did not target the exact incarnation once", f.provider.killed, f.provider.creates)
+				}
+				environment, err := r.sessions.GetEnvironment(t.Context(), f.session.TenantID, f.session.Environment.ID)
+				if err != nil || environment.Status != "failed" {
+					t.Fatal("unreplaceable Environment did not end", environment.Status, err)
+				}
+				rows, err := r.reader.LifecycleAllocations(t.Context(), r.nodeID, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					if row.ID == f.owner.ID {
+						t.Fatal("released allocation is still scheduled for observation")
+					}
+				}
+			})
+		}
+	}
+}
+
+// Retention eligibility is rechecked under the Session lock: a Session that
+// became eligible after the unlocked check is never failed by absence cleanup.
+func TestAbsentComputeEndRechecksRetention(t *testing.T) {
+	f := newLostComputeFixture(t, true)
+	before := f.current(t)
+	if _, err := f.lifecycle.deployment.EndAbsentCompute(t.Context(), before); !errors.Is(err, deployment.ErrAllocationConflict) {
+		t.Fatal("retainable Session ended", err)
+	}
+	if current := f.current(t); current.State != "running" || current.ComputeRevision != before.ComputeRevision || f.revoked(t, f.owner.DeviceID) {
+		t.Fatal("conflict changed the allocation", current)
+	}
+	f.assertRetained(t, "disconnected")
 }
 
 func TestLostComputeReleaseSerializesWithConcurrentIntent(t *testing.T) {

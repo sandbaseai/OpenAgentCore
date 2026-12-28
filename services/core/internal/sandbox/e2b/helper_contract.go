@@ -24,8 +24,8 @@ func HelperOperations() []string {
 }
 
 // HelperErrors are sanitized wire outcomes; an empty code denotes success.
-// rate_limited is an E2B API 429 or 503 refusal; a refused Create also settles
-// its receipt as rejected, proving absence.
+// rate_limited triggers cooldown for 429 or 503. Only a settled rejection
+// proves creation absence. An ambiguous 503 leaves Create pending.
 func HelperErrors() []string {
 	return []string{"", "invalid", "ownership", "exists", "not_found", "command_unconfirmed", "unconfirmed", "template_invalid", "team_mismatch", "unauthorized", "checkpoint_unusable", "rate_limited"}
 }

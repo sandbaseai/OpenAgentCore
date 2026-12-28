@@ -253,7 +253,7 @@ class Provider:
         except Exception as error:
             if definitely_rejected(error):
                 self.receipt.save(status='rejected', settled=True)
-            # A refusal for rate limit or capacity is also a definite rejection.
+            # An ambiguous 503 starts cooldown but leaves the allocation pending.
             raise Failure('rate_limited' if rate_limited(error) else 'unconfirmed', upstream(error)) from None
         self.receipt.save(status='created', ids=[cloud.sandbox_id], connection=connection_material(cloud))
         # A create response must not steer envd traffic to an unrelated host.
@@ -304,7 +304,10 @@ class Provider:
         # The allocation flock excludes any still-running local Create helper.
         # A matching actual VM proves the original request reached allocation.
         known = bool((self.receipt.data or {}).get('ids'))
-        if not known and not (self.receipt.data or {}).get('settled'):
+        # Create commits its receipt under this lock before any SDK call, and
+        # discovery records every labelled sandbox, so a still-absent receipt
+        # proves Create never reached E2B.
+        if not known and not (self.receipt.data or {}).get('settled') and self.receipt.data is not None:
             raise Failure('unconfirmed')
         for cloud in found:
             Sandbox.kill(cloud.sandbox_id, **self.options())
@@ -349,7 +352,11 @@ class Provider:
     # One sandbox spans every generation. The receipt's generation says which
     # incarnation owns it: pause leaves it as the snapshot and resume advances it.
     def generation(self):
-        return (self.receipt.data or {}).get('generation', 0)
+        # Discovery can rebuild IDs but cannot tell which generation owns them.
+        data = self.receipt.data or {}
+        if not data.get('status'):
+            raise Failure('unconfirmed')
+        return data.get('generation', 0)
 
     def current(self, compute):
         """The sandbox of the exact current incarnation; any other generation is absent."""

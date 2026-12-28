@@ -293,3 +293,18 @@ func TestUpstreamWireBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestUpstreamLogCode(t *testing.T) {
+	for code, want := range map[string]string{
+		"sandbox_capacity_unavailable": "sandbox_capacity_unavailable",
+		"sandbox_no_compatible_node":   "sandbox_no_compatible_node",
+		"rate_limit_exceeded":          "rate_limit_exceeded",
+		"concurrency_limit_exceeded":   "concurrency_limit_exceeded",
+		"private-account-secret":       "",
+	} {
+		u := Upstream{Status: 429, Code: code, RetryAfterSeconds: 7}
+		if u.validate() != nil || u.logCode() != want {
+			t.Errorf("unexpected refusal log code for %q", code)
+		}
+	}
+}

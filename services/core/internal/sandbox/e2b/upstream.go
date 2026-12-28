@@ -23,6 +23,15 @@ type Upstream struct {
 // MaxRetryAfterSeconds bounds an honored Retry-After.
 const MaxRetryAfterSeconds = 3600
 
+// logCode also filters responses from helpers that accept arbitrary identifiers.
+func (u Upstream) logCode() string {
+	switch u.Code {
+	case "rate_limit_exceeded", "concurrency_limit_exceeded", "sandbox_capacity_unavailable", "sandbox_no_compatible_node":
+		return u.Code
+	}
+	return ""
+}
+
 func (u Upstream) validate() error {
 	if u.Status < 400 || u.Status > 599 || len(u.Code) > 64 || u.RetryAfterSeconds < 0 || u.RetryAfterSeconds > MaxRetryAfterSeconds {
 		return sandbox.ErrInvalid
@@ -162,7 +171,7 @@ func (p *Provider) gatedCall(ctx context.Context, q Request, wait bool) (Respons
 	if err == nil && out.Upstream != nil {
 		// The upstream status and code are the only refusal details Core logs.
 		obslog.Ctx(ctx).Warn("e2b helper upstream refusal", "operation", q.Operation, "error_code", out.ErrorCode,
-			"upstream_status", out.Upstream.Status, "upstream_code", out.Upstream.Code, "retry_after_s", out.Upstream.RetryAfterSeconds,
+			"upstream_status", out.Upstream.Status, "upstream_code", out.Upstream.logCode(), "retry_after_s", out.Upstream.RetryAfterSeconds,
 			"cooldown_ms", cooldown.Milliseconds(), "environment_id", q.Reference.EnvironmentID, "allocation_id", q.Reference.AllocationID)
 	}
 	return out, err
