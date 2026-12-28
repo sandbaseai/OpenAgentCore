@@ -226,8 +226,6 @@ func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 		livePeer bool
 		want     error
 		kills    int
-		status   string
-		initial  string
 	}
 	foreign := func(status string) func(sandbox.Compute) (sandbox.ComputeState, error) {
 		return func(c sandbox.Compute) (sandbox.ComputeState, error) {
@@ -255,9 +253,6 @@ func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 		{name: "unknown_creation", seed: []string{`UPDATE runtime_allocations SET create_settled=false WHERE id=$3`}, want: sandbox.ErrNotFound},
 		{name: "no_compute_id", seed: []string{`UPDATE runtime_allocations SET compute_state='{"current":{"Name":"old-compute"}}' WHERE id=$3`}, want: sandbox.ErrOwnership},
 		{name: "restore_intent", seed: []string{`UPDATE runtime_allocations SET compute_state='{"current":{"Name":"old-compute","ID":"old-compute-id"},"target":{"Name":"next","Generation":1},"restore_id":"attempt"}' WHERE id=$3`}, want: sandbox.ErrNotFound},
-		{name: "initialization_incomplete", seed: []string{`UPDATE environments SET initialization='running' WHERE id=$1`}, want: sandbox.ErrNotFound, initial: "running"},
-		{name: "terminal_environment", seed: []string{`UPDATE environments SET status='failed' WHERE id=$1`}, want: sandbox.ErrNotFound, status: "failed"},
-		{name: "native_history_undeclared", seed: []string{`UPDATE devices SET supported_agent_kinds='[{"kind":"codex","available":true,"capabilities":{}}]' WHERE id=$2`}, want: sandbox.ErrNotFound},
 		{name: "live_peer", livePeer: true, want: sandbox.ErrComputeUnconfirmed},
 		{name: "cleanup_failure", killErr: sandbox.ErrComputeUnconfirmed, want: sandbox.ErrComputeUnconfirmed, kills: 1},
 	} {
@@ -313,19 +308,57 @@ func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 			if f.revoked(t, f.owner.DeviceID) || len(f.provider.killed) != 2*test.kills || f.provider.creates != 1 {
 				t.Fatal("unconfirmed loss revoked or cleaned compute", f.provider.killed, f.provider.creates)
 			}
-			status := test.status
-			if status == "" {
-				status = "disconnected"
-			}
+			status := "disconnected"
 			if test.livePeer {
 				status = "connected"
 			}
-			if test.initial != "" {
-				f.assertRetained(t, status, test.initial)
-				return
-			}
 			f.assertRetained(t, status)
 		})
+	}
+}
+
+// A confirmed loss that cannot continue on new compute ends the allocation:
+// one exact KillCompute, then release, and reconciliation never observes it again.
+func TestConfirmedLostUnreplaceableComputeEndsAllocation(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		seed   []string
+		status string
+	}{
+		{name: "initialization_incomplete", seed: []string{`UPDATE environments SET initialization='running' WHERE id=$1`}, status: "failed"},
+		{name: "terminal_environment", seed: []string{`UPDATE environments SET status='failed' WHERE id=$1`}, status: "failed"},
+		{name: "native_history_undeclared", seed: []string{`UPDATE devices SET supported_agent_kinds='[{"kind":"codex","available":true,"capabilities":{}}]' WHERE id=$2`}, status: "failed"},
+	} {
+		for observation, observe := range lostObservations {
+			t.Run(test.name+"_"+observation, func(t *testing.T) {
+				f := newLostComputeFixture(t, test.seed...)
+				f.provider.observe = observe
+				r := f.lifecycle
+				if err := r.observe(t.Context(), f.owner); err != nil {
+					t.Fatal(err)
+				}
+				released := f.current(t)
+				if released.ID != f.owner.ID || released.State != "released" || !f.revoked(t, f.owner.DeviceID) {
+					t.Fatal("confirmed loss kept ownership", released)
+				}
+				if !slices.Equal(f.provider.killed, []sandbox.Compute{lostCompute}) || f.provider.creates != 1 {
+					t.Fatal("cleanup did not target the exact incarnation once", f.provider.killed, f.provider.creates)
+				}
+				environment, err := r.sessions.GetEnvironment(t.Context(), f.session.TenantID, f.session.Environment.ID)
+				if err != nil || environment.Status != test.status {
+					t.Fatal("unreplaceable Environment did not end", environment.Status, err)
+				}
+				rows, err := r.reader.LifecycleAllocations(t.Context(), r.nodeID, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					if row.ID == f.owner.ID {
+						t.Fatal("released allocation is still scheduled for observation")
+					}
+				}
+			})
+		}
 	}
 }
 

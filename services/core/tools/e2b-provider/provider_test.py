@@ -216,6 +216,31 @@ class ProviderTest(Fixture):
         self.assertEqual(self.call('create')['ErrorCode'], 'exists')
         self.api.create.assert_called_once()
 
+    def test_kill_without_any_receipt_settles_absence(self):
+        # No receipt under the allocation lock: Create never reached E2B.
+        killed = self.call('kill')
+        self.assertEqual(killed['ErrorCode'], '')
+        self.assertEqual(killed['Info']['State'], 'absent')
+        self.assertTrue(killed['Info']['CreateSettled'])
+        self.api.kill.assert_not_called()
+        self.assertEqual(self.record()['status'], 'killed')
+        missing = self.call('inspect')
+        self.assertEqual(missing['ErrorCode'], '')
+        self.assertEqual(missing['Info']['State'], 'absent')
+        self.assertTrue(missing['Info']['CreateSettled'])
+        self.assertEqual(self.call('create')['ErrorCode'], 'exists')
+        self.api.create.assert_not_called()
+
+    def test_known_sandbox_missing_upstream_is_killed_and_compute_not_found(self):
+        self.call('create')
+        self.api.get_info.side_effect = SandboxNotFoundException()
+        compute = {'Name': 'oac-g0', 'Generation': 0, 'ID': self.cloud.sandbox_id}
+        self.request['Compute'] = compute
+        self.assertEqual(self.call('compute')['ErrorCode'], 'not_found')
+        self.assertEqual(self.call('kill_compute')['ErrorCode'], '')
+        self.api.kill.assert_not_called()
+        self.assertEqual(self.record()['status'], 'killed')
+
     def test_explicit_rejected_create_has_successful_absence_proof(self):
         self.api.create.side_effect = AuthenticationException('secret diagnostic')
         self.assertTrue(self.call('create')['Info']['CreateSettled'])
