@@ -210,7 +210,8 @@ func (r *runtimeLifecycle) idleCompute(ctx context.Context, p sandbox.SandboxPro
 // node reports absent, stopped or crashed, with no live Runtime and no other
 // compute intent. A Session that can continue on new compute keeps running
 // after exact cleanup of that incarnation; any other ends as at ordinary
-// expiry. Every other case returns the observation's error.
+// expiry once the incarnation is confirmed absent. Every other case returns
+// the observation's error.
 func (r *runtimeLifecycle) releaseLostCompute(ctx context.Context, p sandbox.SandboxProvider, owner deployment.Allocation, state runtimeCompute, observed error) error {
 	if !owner.CreateSettled || owner.State != "running" || state.Current.ID == "" || state.Target != nil || state.Snapshot != nil || state.SuspendID != "" || state.RestoreID != "" || state.Rollback {
 		return observed
@@ -235,6 +236,10 @@ func (r *runtimeLifecycle) releaseLostCompute(ctx context.Context, p sandbox.San
 		return err
 	}
 	if !retained {
+		if !errors.Is(observed, sandbox.ErrNotFound) {
+			// A stopped or crashed incarnation may still hold its files.
+			return observed
+		}
 		return r.endLostCompute(ctx, p, owner, state)
 	}
 	if err := ignoreComputeAbsent(p.KillCompute(ctx, runtimeReference(owner), state.Current)); err != nil {

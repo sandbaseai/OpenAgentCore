@@ -317,25 +317,35 @@ func TestUnconfirmedLostComputeKeepsOwnership(t *testing.T) {
 	}
 }
 
-// A confirmed loss that cannot continue on new compute ends the allocation:
-// one exact KillCompute, then release, and reconciliation never observes it again.
+// A confirmed absence that cannot continue on new compute ends the allocation:
+// one exact KillCompute, then release, and reconciliation never observes it
+// again. A stopped or crashed incarnation that may hold files keeps ownership.
 func TestConfirmedLostUnreplaceableComputeEndsAllocation(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		owned  bool
-		seed   []string
-		status string
+		name  string
+		owned bool
+		seed  []string
 	}{
-		{name: "owned_workspace", owned: true, status: "failed"},
-		{name: "initialization_incomplete", seed: []string{`UPDATE environments SET initialization='running' WHERE id=$1`}, status: "failed"},
-		{name: "terminal_environment", seed: []string{`UPDATE environments SET status='failed' WHERE id=$1`}, status: "failed"},
-		{name: "native_history_undeclared", seed: []string{`UPDATE devices SET supported_agent_kinds='[{"kind":"codex","available":true,"capabilities":{}}]' WHERE id=$2`}, status: "failed"},
+		{name: "owned_workspace", owned: true},
+		{name: "initialization_incomplete", seed: []string{`UPDATE environments SET initialization='running' WHERE id=$1`}},
+		{name: "terminal_environment", seed: []string{`UPDATE environments SET status='failed' WHERE id=$1`}},
+		{name: "native_history_undeclared", seed: []string{`UPDATE devices SET supported_agent_kinds='[{"kind":"codex","available":true,"capabilities":{}}]' WHERE id=$2`}},
 	} {
 		for observation, observe := range lostObservations {
 			t.Run(test.name+"_"+observation, func(t *testing.T) {
 				f := newLostComputeFixture(t, !test.owned, test.seed...)
 				f.provider.observe = observe
 				r := f.lifecycle
+				if observation != "absent" {
+					before := f.current(t)
+					if err := r.observe(t.Context(), before); !errors.Is(err, sandbox.ErrComputeUnconfirmed) {
+						t.Fatal("terminal status without absence", err)
+					}
+					if current := f.current(t); current.State != "running" || current.ComputeRevision != before.ComputeRevision || len(f.provider.killed) != 0 || f.revoked(t, f.owner.DeviceID) {
+						t.Fatal("terminal status ended the allocation", current, f.provider.killed)
+					}
+					return
+				}
 				if err := r.observe(t.Context(), f.owner); err != nil {
 					t.Fatal(err)
 				}
@@ -347,7 +357,7 @@ func TestConfirmedLostUnreplaceableComputeEndsAllocation(t *testing.T) {
 					t.Fatal("cleanup did not target the exact incarnation once", f.provider.killed, f.provider.creates)
 				}
 				environment, err := r.sessions.GetEnvironment(t.Context(), f.session.TenantID, f.session.Environment.ID)
-				if err != nil || environment.Status != test.status {
+				if err != nil || environment.Status != "failed" {
 					t.Fatal("unreplaceable Environment did not end", environment.Status, err)
 				}
 				rows, err := r.reader.LifecycleAllocations(t.Context(), r.nodeID, "")
