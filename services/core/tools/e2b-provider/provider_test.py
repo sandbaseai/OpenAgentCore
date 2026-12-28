@@ -418,6 +418,36 @@ class RefusalTest(unittest.TestCase):
         self.assertEqual(refusal, {'Status': 400})
 
 
+    def test_generated_client_refusals_report_rate_limits(self):
+        """Wrappers over the generated client, which returns a 429 or 503 instead
+        of raising, report rate_limited with the sanitized refusal."""
+        import httpx
+        reference = {key: str(uuid4()) for key in ['TenantID', 'EnvironmentID', 'AllocationID']}
+        config = {'InstallationID': str(uuid4()), 'APIKey': 'private-account-secret', 'APIURL': 'https://api.e2b.app',
+                  'Domain': 'e2b.app', 'Template': 'test:' + str(uuid4()), 'TimeoutSeconds': 120}
+        deadline = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+        for status, body, want in (
+                (429, {'code': 'rate_limit_exceeded', 'message': 'private detail'},
+                 {'Status': 429, 'Code': 'rate_limit_exceeded', 'RetryAfterSeconds': 4}),
+                (503, {'message': 'private detail'}, {'Status': 503, 'RetryAfterSeconds': 4})):
+            def handler(request):
+                return httpx.Response(status, headers={'Retry-After': '4'}, json=body)
+            for operation in ('list_templates', 'list_builds', 'validate_deployment', 'verify_credential'):
+                with self.subTest(status=status, operation=operation):
+                    request = {'Version': PROTOCOL_VERSION, 'Operation': operation, 'Config': config,
+                               'Reference': reference, 'References': [reference], 'Deadline': deadline}
+                    with patch('sdk._sdk_transport', return_value=httpx.MockTransport(handler)), patch.dict('sdk.refusal', clear=True):
+                        result = Provider(request).execute()
+                    self.assertEqual((result['ErrorCode'], result.get('Upstream')), ('rate_limited', want))
+                    self.assertNotIn('private', json.dumps(result))
+            with self.subTest(status=status, operation='read_metrics'):
+                import sdk
+                with patch('sdk._sdk_transport', return_value=httpx.MockTransport(handler)), patch.dict('sdk.refusal', clear=True):
+                    with self.assertRaises(Failure) as caught:
+                        sdk.read_metrics(config, 'sandbox-id', lambda: 5)
+                self.assertEqual((caught.exception.code, caught.exception.upstream), ('rate_limited', want))
+
+
 class TemplateCheckTest(unittest.TestCase):
     def exit_code(self, files):
         with tempfile.TemporaryDirectory() as root:

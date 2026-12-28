@@ -103,7 +103,11 @@ def rate_limited(error):
 
 def upstream(error):
     """The API refusal behind an SDK error as a wire Upstream, or None."""
-    status = refused_status(error)
+    return refused_upstream(refused_status(error))
+
+
+def refused_upstream(status):
+    """The wire Upstream of an API refusal with this status, or None."""
     if status is None:
         return None
     value = {'Status': status}
@@ -115,11 +119,19 @@ def upstream(error):
     return value
 
 
+def check_rate_limit(response):
+    """Raise rate_limited for a generated-SDK response refused with 429 or 503,
+    which the generated client returns instead of raising."""
+    if response.status_code in (429, 503):
+        raise Failure('rate_limited', refused_upstream(int(response.status_code)))
+
+
 def list_templates(config, remaining):
     cursor, seen, result = UNSET, set(), []
     for _ in range(20):
         client = get_api_client(ConnectionConfig(**sdk_options(config, remaining)))
         response = get_v2_templates.sync_detailed(client=client, next_token=cursor, limit=100)
+        check_rate_limit(response)
         if response.status_code != 200 or not isinstance(response.parsed, list):
             raise Failure('invalid' if response.status_code in (400, 401, 403, 422) else 'unconfirmed')
         for item in response.parsed:
@@ -145,6 +157,7 @@ def list_builds(config, remaining):
         client = get_api_client(ConnectionConfig(**sdk_options(config, remaining)))
         response = get_templates_template_id.sync_detailed(template_id=template, client=client,
                                                           next_token=cursor, limit=100)
+        check_rate_limit(response)
         if response.status_code != 200 or not isinstance(response.parsed, TemplateWithBuilds):
             raise Failure('invalid' if response.status_code in (400, 401, 403, 404, 422) else 'unconfirmed')
         if response.parsed.template_id != template:
@@ -189,6 +202,7 @@ def validate_deployment(config, remaining):
         client = get_api_client(ConnectionConfig(**sdk_options(config, remaining)))
         response = get_templates_template_id.sync_detailed(template_id=template, client=client,
                                                           next_token=cursor, limit=100)
+        check_rate_limit(response)
         if response.status_code != 200 or not isinstance(response.parsed, TemplateWithBuilds):
             raise Failure('unauthorized' if response.status_code in (401, 403) else 'invalid' if response.status_code in (400, 404, 422) else 'unconfirmed')
         result = response.parsed
@@ -218,6 +232,7 @@ def read_metrics(config, sandbox_id, remaining):
     """Latest metrics point of one sandbox, or None when E2B reports none."""
     client = get_api_client(ConnectionConfig(**sdk_options(config, remaining)))
     response = get_sandboxes_metrics.sync_detailed(client=client, sandbox_ids=[sandbox_id])
+    check_rate_limit(response)
     if (response.status_code != 200 or not isinstance(response.parsed, SandboxesWithMetrics) or
             not isinstance(response.parsed.sandboxes, dict)):
         raise Failure('unconfirmed')
@@ -299,6 +314,7 @@ def verify_team_template(config, remaining):
     for _ in range(100):
         client = get_api_client(ConnectionConfig(**sdk_options(config, remaining)))
         response = get_v2_templates.sync_detailed(client=client, next_token=cursor, limit=100)
+        check_rate_limit(response)
         if response.status_code in (401, 403):
             raise Failure('unauthorized')
         if response.status_code != 200 or not isinstance(response.parsed, list):
