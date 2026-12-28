@@ -140,7 +140,21 @@ func validateGenerationJSON(raw []byte, kind string) error {
 		}
 	}
 	if value := values["response"]; value != nil {
-		if _, err := generationObject(value, "id connection_id", "error_code unsupported info compute state command sample restored", ""); err != nil {
+		response, err := generationObject(value, "id connection_id", "error_code unsupported info compute state command sample restored", "")
+		if err != nil {
+			return err
+		}
+		var code string
+		if rawCode := response["error_code"]; rawCode != nil && json.Unmarshal(rawCode, &code) != nil {
+			return sandbox.ErrInvalid
+		}
+		if strings.HasPrefix(code, "capacity") {
+			// A capacity receipt authorizes a fresh allocation. Reject ambiguous
+			// evidence before the struct decoder's last value can authorize it.
+			if len(response) != 4 {
+				return sandbox.ErrInvalid
+			}
+			_, err := generationObject(response["info"], "TenantID EnvironmentID AllocationID ProviderID State BootstrapComplete CreateSettled", "", "")
 			return err
 		}
 	}

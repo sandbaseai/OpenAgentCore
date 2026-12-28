@@ -216,7 +216,7 @@ func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, p
 				}
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
-				resultErr = errors.Join(resultErr, r.deployment.ReleaseFailedPlacement(cleanup, key, expected))
+				resultErr = errors.Join(resultErr, r.deployment.SettleFailedPlacement(cleanup, key, expected, r.expiredCapacityID(cleanup, key)))
 			}()
 		}
 	}
@@ -288,8 +288,8 @@ func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, p
 	})
 	logComputeStep(ctx, owner, "create", started, err)
 	absent := info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent"
-	if absent && errors.Is(err, sandbox.ErrCapacity) {
-		return r.settleCapacity(ctx, owner, err)
+	if errors.Is(err, sandbox.ErrCapacity) {
+		return r.settleCapacity(ctx, owner, info, err)
 	}
 	delete(r.deferred, environment)
 	if absent {

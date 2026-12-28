@@ -251,8 +251,11 @@ func (t *reservationTx) CanReplaceAllocation() (bool, error) {
 	// An Environment that never connected, after an allocation that never
 	// entered a compute phase, retains nothing: its Create was refused, as
 	// for capacity, so a fresh allocation may follow.
-	if environment.Status == "pending" && current.ComputePhase == "disabled" {
-		return true, nil
+	if environment.Status == "pending" && current.CapacityDeferred() {
+		initial, err := t.q.AllRuntimeCreatesDeferred(t.ctx, t.environment)
+		if err != nil || initial.Bool {
+			return initial.Bool, err
+		}
 	}
 	return t.q.CanRetainRuntimeEnvironment(t.ctx, id)
 }
@@ -379,10 +382,26 @@ func (t *allocationTx) SettleCreation(current deployment.Allocation) (deployment
 	return t.change(current, t.q.SettleRuntimeCreation)
 }
 
-func (t *allocationTx) Release(current deployment.Allocation) (deployment.Allocation, error) {
-	released, err := t.change(current, t.q.ReleaseRuntimeAllocation)
+func (t *allocationTx) Release(current deployment.Allocation, capacityDeferred bool) (deployment.Allocation, error) {
+	release := t.q.ReleaseRuntimeAllocation
+	if capacityDeferred {
+		release = t.q.ReleaseDeferredRuntimeAllocation
+	}
+	released, err := t.change(current, release)
 	if err != nil {
 		return deployment.Allocation{}, err
+	}
+	if capacityDeferred && current.NodeID != "" {
+		// Reuse the reservation in place. A transient disconnect affects
+		// admission on retry, not ownership of the reservation.
+		reserved, err := placementpg.LoadReserved(t.ctx, t.q, t.environment)
+		if err != nil {
+			return deployment.Allocation{}, err
+		}
+		if reserved.Released || reserved.NodeID != current.NodeID || reserved.Generation != current.DeploymentGeneration {
+			return deployment.Allocation{}, deployment.ErrAllocationConflict
+		}
+		return released, nil
 	}
 	if err := placementpg.ReleasePlacement(t.ctx, t.q, t.environment); err != nil {
 		return deployment.Allocation{}, err

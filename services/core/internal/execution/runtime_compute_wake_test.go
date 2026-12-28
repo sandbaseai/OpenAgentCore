@@ -132,3 +132,39 @@ func TestFileReadinessUsesExistingCancellationBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestFileReadinessAfterReleasedCreate(t *testing.T) {
+	for _, test := range []struct {
+		name, status, initialization, phase, next string
+		history                                   bool
+		want                                      error
+	}{
+		{"deferred", "pending", "pending", "disabled", "ready", false, nil},
+		{"retry exhausted", "pending", "pending", "disabled", "failed", false, ErrExecutionUnavailable},
+		{"expired during retry", "pending", "pending", "disabled", "expired", false, ErrExecutionUnavailable},
+		{"initialized", "disconnected", "complete", "disabled", "", true, ErrExecutionUnavailable},
+		{"prior compute", "pending", "pending", "running", "", true, ErrExecutionUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reads, checked := 0, false
+			worker := &Worker{stopped: make(chan struct{}), dispatcher: &Dispatcher{
+				DeploymentReader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) {
+					return deployment.Allocation{State: "released", ComputePhase: test.phase, CreateSettled: true}, nil
+				}, retainedNativeHistory: func(context.Context, deployment.AllocationKey) (bool, error) {
+					checked = true
+					return false, nil
+				}},
+				SessionsReader: initializationReadinessReader{read: func(context.Context) (sessions.Environment, error) {
+					reads++
+					if reads == 1 {
+						return sessions.Environment{SessionID: "session", Status: test.status, Initialization: test.initialization}, nil
+					}
+					return sessions.Environment{SessionID: "session", Status: test.next, Initialization: "complete"}, nil
+				}},
+			}}
+			if err := worker.waitRuntimeAwake(t.Context(), sessions.Environment{SessionID: "session"}); !errors.Is(err, test.want) || checked != test.history || (!checked && reads != 2) {
+				t.Fatalf("reads=%d history=%v err=%v", reads, checked, err)
+			}
+		})
+	}
+}

@@ -77,14 +77,40 @@ func (r *runtimeLifecycle) recordCapacity(environment string, retryAfter time.Du
 	return delay, true
 }
 
+// A reserved node may go offline before it can accept another Create.
+// Restart the in-memory window after a Core restart, but never let failed
+// preparation hold a deferred reservation indefinitely.
+func (r *runtimeLifecycle) expiredCapacityID(ctx context.Context, key deployment.AllocationKey) string {
+	owner, err := r.reader.EnvironmentAllocation(ctx, key)
+	if err != nil || !owner.CapacityDeferred() {
+		return ""
+	}
+	now := time.Now()
+	d, found := r.deferred[key.EnvironmentID]
+	if !found {
+		r.recordCapacity(key.EnvironmentID, 0, now)
+		return ""
+	}
+	if now.Sub(d.first) >= r.capacityWindow() {
+		return owner.ID
+	}
+	return ""
+}
+
 // settleCapacity releases a capacity-refused Create, which proved absence.
 // Within the retry window the Environment and its input keep waiting for a
 // fresh allocation; afterwards the Environment fails with the capacity reason.
-func (r *runtimeLifecycle) settleCapacity(ctx context.Context, owner deployment.Allocation, err error) (deployment.Allocation, error) {
-	var refused *sandbox.CapacityError
+func (r *runtimeLifecycle) settleCapacity(ctx context.Context, owner deployment.Allocation, info sandbox.Info, err error) (deployment.Allocation, error) {
+	// Contradictory evidence cannot authorize release or another Create.
+	var hint *sandbox.CapacityError
+	var multiple interface{ Unwrap() []error }
+	if errors.As(err, &multiple) || info.Reference != runtimeReference(owner) || !info.CreateSettled || info.State != "absent" || info.ProviderID != "" || info.BootstrapComplete || (errors.As(err, &hint) && (hint == nil || hint.RetryAfter < 0)) {
+		return owner, sandbox.ErrComputeUnconfirmed
+	}
+
 	retryAfter := time.Duration(0)
-	if errors.As(err, &refused) {
-		retryAfter = refused.RetryAfter
+	if hint != nil {
+		retryAfter = hint.RetryAfter
 	}
 	delay, retry := r.recordCapacity(owner.EnvironmentID, retryAfter, time.Now())
 	release := r.deployment.ReleaseCapacityRefusedCreation
