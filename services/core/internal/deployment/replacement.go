@@ -42,7 +42,7 @@ func (e *ExecutionOperations) EnsurePlacement(ctx context.Context, key Allocatio
 			if existing.State != "released" {
 				return ErrAllocationConflict
 			}
-			allowed, err := tx.CanReplaceAllocation(false)
+			allowed, err := tx.CanReplaceAllocation()
 			if err != nil {
 				return err
 			}

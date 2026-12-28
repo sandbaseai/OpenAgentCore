@@ -82,7 +82,7 @@ func (f *fakeReservationTx) LoadPlacementDemandLapsed() (bool, error) {
 	return f.placementDemandLapsed()
 }
 
-func (f *fakeReservationTx) CanReplaceAllocation(bool) (bool, error) {
+func (f *fakeReservationTx) CanReplaceAllocation() (bool, error) {
 	unexpected(f.t, "CanReplaceAllocation")
 	return false, nil
 }

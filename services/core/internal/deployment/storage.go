@@ -98,9 +98,9 @@ type ReservationTx interface {
 	LoadReserved() (placement.Reserved, error)
 	// InsertAllocation stores the allocation of the Session's Environment.
 	InsertAllocation(allocation NewAllocation) (Allocation, error)
-	// CanReplaceAllocation verifies settled, revoked prior ownership and, unless
-	// the prior Create was refused for capacity, retained storage.
-	CanReplaceAllocation(refusedCreation bool) (bool, error)
+	// CanReplaceAllocation verifies settled, revoked prior ownership and either
+	// retained storage or an Environment that never connected to compute.
+	CanReplaceAllocation() (bool, error)
 	// LoadGenerationSpecification reads immutable storage requirements for placement.
 	LoadGenerationSpecification(generation uint64) (GenerationSpecification, error)
 	// LoadNodes reads eligible placement facts under the deployment lock.
