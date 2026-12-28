@@ -10,6 +10,8 @@ import tarfile
 import tempfile
 
 from e2b import Template
+from e2b.template_sync import main as sdk
+from runtime_uploads import parallel_parts
 from helper_contract_generated import SUSPEND_CONTROL_FILE
 
 BASE = 'node:22.23.1-bookworm-slim@sha256:8607a9064d4a571140998ae9e52a3b3fcf9cff361d04642d5971e6cd76d39e27'
@@ -103,9 +105,9 @@ with tempfile.TemporaryDirectory(dir=state) as temporary:
     if check_blender:
         template = template.run_cmd('/opt/oac-creative/mcp/bin/python /opt/oac-creative/check_blender.py',
                                     user='runtime')
-    result = Template.build(template, name=args.name, cpu_count=cpu_count, memory_mb=memory_mb,
-                            on_build_logs=lambda entry: print(entry.message, flush=True),
-                            api_key=args.api_key_file.read_text().strip())
+    with parallel_parts(sdk) as log:
+        result = Template.build(template, name=args.name, cpu_count=cpu_count, memory_mb=memory_mb,
+                                on_build_logs=log, api_key=args.api_key_file.read_text().strip())
     report = {'template': result.template_id + ':' + result.build_id, 'image': image['Id'],
               'runtime_sha256': hashlib.sha256(bundle.read_bytes()).hexdigest(), 'base': BASE,
               'creative_tools': creative_tools, 'compute_profile': args.compute_profile,
