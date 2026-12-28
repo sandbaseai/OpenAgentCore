@@ -184,3 +184,41 @@ func TestManagedRuntimeCapacityRefusalFailsAfterTheRetryWindow(t *testing.T) {
 		t.Fatal("absence proof called external cleanup")
 	}
 }
+
+// A workspace incompatible with the direct deployment prevents another
+// Create. Only an already deferred Environment has a capacity deadline.
+func TestManagedRuntimeCapacityWindowEndsDuringLocalPreparation(t *testing.T) {
+	s, key := configuredStore(t)
+	p := &capacityProvider{}
+	w := capacityWorker(t, s, key, p, 40*time.Millisecond)
+	ctx := t.Context()
+	tenant, session, environment := managedSession(t, s)
+	first, err := w.ProvisionEnvironment(ctx, tenant, environment.ID, key)
+	if !errors.Is(err, sandbox.ErrCapacity) || !first.CapacityDeferred() {
+		t.Fatal("expected a deferred Create", err)
+	}
+	freshTenant, freshSession, freshEnvironment := managedSession(t, s)
+	config := uuid.NewString()
+	if _, err := s.pool.Exec(ctx, `INSERT INTO workspace_fs_configurations(id,adapter,parameters) VALUES($1,'fixture','{}')`, config); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{environment.ID, freshEnvironment.ID} {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO environment_workspaces(object_id,environment_id,configuration_id,state,attachment) VALUES($1,$2,$3,'ready','{}')`, uuid.NewString(), id, config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	if _, err := w.ProvisionEnvironment(ctx, freshTenant, freshEnvironment.ID, key); err == nil {
+		t.Fatal("unexpected first Create")
+	}
+	if value, err := sessionAdapter(s).GetSession(ctx, freshTenant, freshSession.ID); err != nil || value.EnvironmentFailure != nil || value.Environment.Status == "failed" {
+		t.Fatal("first preparation acquired a capacity deadline", err)
+	}
+	if _, err := w.ProvisionEnvironment(ctx, tenant, environment.ID, key); err == nil {
+		t.Fatal("unexpected retry")
+	}
+	value, err := sessionAdapter(s).GetSession(ctx, tenant, session.ID)
+	if err != nil || value.Environment.Status != "failed" || value.EnvironmentFailure == nil || value.EnvironmentFailure.Reason != sessions.CapacityFailureReason || p.creates != 1 || p.kills != 0 {
+		t.Fatal("failed preparation did not end the exact deferred Create", value.EnvironmentFailure, err, p.creates, p.kills)
+	}
+}

@@ -22,6 +22,7 @@ var capacityBackoff = []time.Duration{2 * time.Second, 5 * time.Second, 10 * tim
 // capacityDeferral is one Environment's run of capacity-refused Creates. It is
 // process memory: a Core restart starts a new window.
 type capacityDeferral struct {
+	tenant           string
 	first, notBefore time.Time
 	attempts         int
 }
@@ -41,22 +42,32 @@ func (r *runtimeLifecycle) capacityWait(environment string, now time.Time) time.
 	return 0
 }
 
+// Reclaim at most one inactive entry per refusal. A slow placement
+// scan cannot prove that another Environment stopped waiting.
+func (r *runtimeLifecycle) pruneCapacity(ctx context.Context, current string, now time.Time) {
+	for id, d := range r.deferred {
+		if id == current || now.Sub(d.first) <= 2*r.capacityWindow() {
+			continue
+		}
+		owner, err := r.reader.EnvironmentAllocation(ctx, deployment.AllocationKey{TenantID: d.tenant, EnvironmentID: id})
+		if errors.Is(err, deployment.ErrNotFound) || (err == nil && (owner.SessionDeleted || owner.Expired || (owner.State == "released" && !owner.CapacityDeferred()))) {
+			delete(r.deferred, id)
+		}
+		return
+	}
+}
+
 // recordCapacity schedules the next Create of a refused Environment and
 // reports false once its retry window has ended.
-func (r *runtimeLifecycle) recordCapacity(environment string, retryAfter time.Duration, now time.Time) (time.Duration, bool) {
+func (r *runtimeLifecycle) recordCapacity(key deployment.AllocationKey, retryAfter time.Duration, now time.Time) (time.Duration, bool) {
+	environment := key.EnvironmentID
 	window := r.capacityWindow()
 	if r.deferred == nil {
 		r.deferred = make(map[string]capacityDeferral)
 	}
-	for id, d := range r.deferred {
-		// Environments that ended or succeeded elsewhere leave no entry behind.
-		// This Environment's window is evaluated below, however late its retry.
-		if id != environment && now.Sub(d.first) > 2*window {
-			delete(r.deferred, id)
-		}
-	}
 	d, found := r.deferred[environment]
 	if !found {
+		d.tenant = key.TenantID
 		d.first = now
 	}
 	if now.Sub(d.first) >= window {
@@ -88,7 +99,7 @@ func (r *runtimeLifecycle) expiredCapacityID(ctx context.Context, key deployment
 	now := time.Now()
 	d, found := r.deferred[key.EnvironmentID]
 	if !found {
-		r.recordCapacity(key.EnvironmentID, 0, now)
+		r.recordCapacity(key, 0, now)
 		return ""
 	}
 	if now.Sub(d.first) >= r.capacityWindow() {
@@ -112,7 +123,9 @@ func (r *runtimeLifecycle) settleCapacity(ctx context.Context, owner deployment.
 	if hint != nil {
 		retryAfter = hint.RetryAfter
 	}
-	delay, retry := r.recordCapacity(owner.EnvironmentID, retryAfter, time.Now())
+	now := time.Now()
+	r.pruneCapacity(ctx, owner.EnvironmentID, now)
+	delay, retry := r.recordCapacity(owner.Key(), retryAfter, now)
 	release := r.deployment.ReleaseCapacityRefusedCreation
 	if retry {
 		release = r.deployment.DeferAbsentCreation

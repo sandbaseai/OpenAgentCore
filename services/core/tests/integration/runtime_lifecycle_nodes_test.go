@@ -278,7 +278,7 @@ func TestNodeCapacityExpiryRechecksDeferredOwner(t *testing.T) {
 		t.Fatal("missing durable deferral", err)
 	}
 	for _, id := range []string{"", uuid.NewString(), owner.ID} {
-		if err := operations.SettleFailedPlacement(ctx, owner.Key(), expected, id); err != nil {
+		if released, err := operations.SettleFailedPlacement(ctx, owner.Key(), expected, id); err != nil || released != (id == owner.ID) {
 			t.Fatal(err)
 		}
 		var reserved bool

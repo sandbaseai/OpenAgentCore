@@ -308,3 +308,18 @@ func TestUpstreamLogCode(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalHelperResultDoesNotReopenOrigin(t *testing.T) {
+	p, f, _ := fixture(t)
+	p.gate = &upstreamGate{strikes: 2}
+	f.response = Response{Version: ProtocolVersion}
+	for _, answered := range []bool{false, true} {
+		f.response.APIAnswered = answered
+		if _, err := p.gatedCall(bounded(t), Request{Operation: "delete_snapshot"}, true); err != nil {
+			t.Fatal(err)
+		}
+		if p.gate.probing || (!answered && p.gate.strikes != 2) || (answered && p.gate.strikes != 0) {
+			t.Fatalf("answered=%v strikes=%d", answered, p.gate.strikes)
+		}
+	}
+}
