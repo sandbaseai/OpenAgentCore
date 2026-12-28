@@ -327,6 +327,7 @@ jobs:
           OAC_EXECUTION_CONCURRENCY: ${{ vars.OAC_EXECUTION_CONCURRENCY }}
           OAC_TURN_AUTO_RETRIES: ${{ vars.OAC_TURN_AUTO_RETRIES }}
           OAC_WRITE_AUDIT_RETENTION: ${{ vars.OAC_WRITE_AUDIT_RETENTION }}
+          OAC_SANDBOX_CAPACITY_RETRY: ${{ vars.OAC_SANDBOX_CAPACITY_RETRY }}
           OAC_LOG_LEVEL: ${{ vars.OAC_LOG_LEVEL }}
           OAC_DATABASE_PASSWORD: ${{ secrets.OAC_DATABASE_PASSWORD }}
           OAC_CREDENTIAL_KEY: ${{ secrets.OAC_CREDENTIAL_KEY }}
@@ -359,7 +360,7 @@ jobs:
           envsubst '$OAC_PUBLIC_URL $OAC_DATABASE_URL' \
             < deploy/kubernetes/prod/core-env.yaml.tpl > "$work/core-env.yaml"
           for name in OAC_HARNESSES OAC_DEFAULT_HARNESS OAC_EXECUTION_CONCURRENCY \
-                      OAC_TURN_AUTO_RETRIES OAC_WRITE_AUDIT_RETENTION OAC_LOG_LEVEL; do
+                      OAC_TURN_AUTO_RETRIES OAC_WRITE_AUDIT_RETENTION OAC_SANDBOX_CAPACITY_RETRY OAC_LOG_LEVEL; do
             value="${!name:-}"
             if [ -n "$value" ]; then printf '  %s: "%s"\n' "$name" "$value" >> "$work/core-env.yaml"; fi
           done

@@ -1,7 +1,7 @@
 ---
 title: "沙箱提供商协议"
 source: docs/sandbox-provider.md
-source_hash: 78b3aff54871ae79710179adb18d0ed52d88715f0cf18bb86cbf4a72c27c30ff
+source_hash: fe0f78922e41541f31efba414c89eaba56b90f554ff516ac9088b4eccf6d576a
 ---
 
 沙箱提供商协议连接 Core 与为 Core 管理的（`openai_hosted`）Environment 提供计算资源的 adapter，并由该 adapter 运行启动 Runtime daemon 的有界引导流程。本页面向 adapter 作者：说明提供商必须实现什么，以及可以依赖 Core 做什么。microsandbox、E2B 和 OpenSandbox 实现了该协议。
@@ -103,13 +103,17 @@ Microsandbox 在返回创建不存在回执前永久关闭初始 Create 准入�
 
 | 操作 | 已确认结果 | 失败或未知结果 | 恢复 |
 | --- | --- | --- | --- |
-| `Create` | 匹配计算资源与 bootstrap 证据；执行仍需要 Runtime preparation | 无效或外来配置被拒绝；重复返回 `ErrExists`；transport 失败可能隐藏已创建资源 | 观察原 `Reference`。不重放 `Create`，即使使用新凭据。保留部分资源用于所属清理 |
+| `Create` | 匹配计算资源与 bootstrap 证据；执行仍需要 Runtime preparation | 无效或外来配置被拒绝；重复返回 `ErrExists`；限流或容量拒绝返回 `ErrCapacity` 并附创建缺席回执；transport 失败可能隐藏已创建资源 | 观察原 `Reference`。不重放 `Create`，即使使用新凭据。保留部分资源用于所属清理。收到 `ErrCapacity` 后 Core 释放该分配、保持 Environment 处于准备中，再以新的 `Reference` 创建 |
 | `GetInfo` | 不修改的当前计算资源观测 | `ErrNotFound` 仅表示缺少观测；error 不是不存在的证明 | 重复有界读取；不将其变成 create、start 或 renew |
 | `Renew` | 原生租约已延长，或无租约提供商的观测 | 超时可能隐藏延期；停止或缺失计算资源仍保持原样 | 先观察，再由 reconciler 续期同一 allocation。不复活计算资源或虚构 lease expiry |
 | `Kill` | 所属计算资源与保留存储已移除；重复已确认不存在时成功 | error 保留所有权与清理意图；所有权不匹配不删除外来资源 | 未决创建或 mutation 已隔离后重试同一 `Reference` 的清理；不提前释放 owner |
 | `RunCommand`, `RunCommandCompute` | 收集到输出和实际 exit code；非零退出是已结算命令失败 | 缺失原生完成为 `ErrCommandUnconfirmed`；部分输出不是成功 | 不重放。无法证明完成时保留 owner，并在复用前回收 |
 
-`ErrInvalid`、`ErrOwnership`、`ErrExists`、`ErrNotFound`、`ErrComputeUnconfirmed`、`ErrCommandUnconfirmed`，以及仅用于 `Resume` 的 `ErrCheckpointUnusable` 保持其定义含义。未分类原生或 transport error 表示未知，不授权重试 mutation。Core 不将提供商 diagnostics 读作生命周期事实，也不暴露原生错误文本或凭据；node transport 将错误映射为固定 code，直接 SDK 细节保持私有。
+`ErrInvalid`、`ErrOwnership`、`ErrExists`、`ErrNotFound`、`ErrComputeUnconfirmed`、`ErrCommandUnconfirmed`、仅用于 `Create` 的 `ErrCapacity`，以及仅用于 `Resume` 的 `ErrCheckpointUnusable` 保持其定义含义。未分类原生或 transport error 表示未知，不授权重试 mutation。Core 不将提供商 diagnostics 读作生命周期事实，也不暴露原生错误文本或凭据；node transport 将错误映射为固定 code，直接 SDK 细节保持私有。
+
+`ErrCapacity` 表示提供商因限流或容量耗尽明确拒绝了该分配，并且总是附带创建缺席回执。`sandbox.CapacityError` 可携带提供商的 `RetryAfter`。Core 在 [`OAC_SANDBOX_CAPACITY_RETRY`](../configuration.md#settings) 时长内以新的分配重试该 Environment，间隔依次为 2、5、10、20 秒，之后每次 30 秒，带 ±20% 抖动；`RetryAfter` 更长时以其为准。期间待处理输入继续等待。窗口结束后 Environment 以原因 `Failed to provision environment: sandbox capacity is unavailable; retry later` 失败，之后新建 Session 可能成功。重试计划保存在进程内存中，Core 重启会开始新的窗口。 在节点模式下，推迟创建的环境在退避期间保留原节点的预留名额。每次重试都在该节点上使用新的分配，由同一个生命周期管理器执行重试时间限制。最终失败时释放预留名额。
+
+从未连接且明确因容量被拒的分配在释放时记录延期标记，并保留显式唤醒请求。恢复环境时，Core 跳过连续且证据完整的延期记录，使用紧邻的上一台设备复核当前会话和就绪工作区的恢复资格。已连接或声明过能力的设备不能跳过。
 
 Checkpoint 支持增加 `Compute` generation、name、ID 和 `SnapshotIdentity`；原样持久化 operation ID 与提供商 snapshot provenance。suspend 或 resume 的 `ObserveOnly` 仅观察上次尝试，不启动另一 capture 或 restore。`ResumeCompute` 仅解冻保留源，不冷启动已停止源。`RenewCompute` 从不复活已停止的 compute；运行中 allocation 的 Runtime 保持连接时，Core 调用它而不是 `GetCompute`，因为 `Renew` 只寻址初始 incarnation。清理针对精确 compute incarnation 和 snapshot，不针对当前同名实例。只有所属节点已验证精确 incarnation 不再存在时，`GetCompute` 才返回 `ErrNotFound`；同名但 native ID 不同的实例为 `ErrOwnership`，节点或提供商不可达属于未知结果。`ComputeState.Status` 为 `stopped` 或 `crashed` 表示 adapter 已验证该精确 incarnation 的进程不再存在；其记录或磁盘可保留到 `KillCompute` 将其移除。`paused`、没有 Runtime 连接的 `running` 和未知状态均不证明进程已终止。声明 checkpoint 支持前阅读 [`runtime_compute.go`](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/services/core/internal/execution/runtime_compute.go) 及其失败测试。
 
@@ -309,7 +313,9 @@ Core 在释放 allocation 和 placement 归属前，确认原始创建已结算�
 
 正在运行的计算资源没有保留期限，因此主机崩溃或重启后，其 allocation 原本会无限期保持归属。所属节点重新上线后，对于计算阶段为 `running` 且支持检查点的 allocation，只有同时满足以下条件时，`GetCompute` 对已持久化的精确 incarnation 返回 `ErrNotFound` 或已验证的 `stopped`、`crashed` 状态才会释放该 allocation：原始创建已结算，该 incarnation 有 native ID，未记录 capture、restore 或 rollback 意图，allocation 的 device 没有已认证的 Runtime 连接，且 Session 满足[冷替换](#cold-replacement-after-checkpoint-retention)条件。随后 Core 对该精确 incarnation 调用 `KillCompute`。只有其结果得到确认，才允许一次持有 Session 锁的提交：重新检查计算 revision 与上述条件，撤销 device，并释放 allocation 和 placement。Session、Environment、等待中的 input、原生 Session 身份和文件系统均保留，新 input 或实时文件访问按冷替换续接。
 
-其他观察结果均保留归属及其诊断：`paused`、`running` 或未知原生状态、身份不匹配、超时或传输错误、未知创建、已记录的 restore、存在 Runtime 实时连接、自带工作区存储、初始化未完成、Session 已终结，或缺少 `retained_native_history` 声明。`KillCompute` 失败时不做任何修改，并发的归档、删除或计算阶段变更优先。节点离线时 Core 从不执行此操作，因为没有节点就无权停止计算资源。续接保留文件系统并使用已记录的原生 Session ID；Harness 恢复出错时执行失败，不创建另一个原生 Session。Core 不重放已中断或已完成的输入。[OpenAI 兼容性](../../contracts/agents-api/zh/index.md)记录已通过资格验证的续接场景，包括完成确认后立即崩溃。任意崩溃受损原生历史的完整性仍未通过资格验证；身份检查无法检测已截断但仍可解析的历史尾部。
+若 Session 不满足冷替换条件（自带工作区存储、初始化未完成、Session 已终结，或缺少 `retained_native_history` 声明），已确认的缺失（`ErrNotFound`，而非 `stopped` 或 `crashed` 状态）会按普通到期结束该 allocation：Core 请求清理（撤销 device，并使仍存活的 Environment 失败），对该精确 incarnation 调用 `KillCompute`，在其结果得到确认后释放 allocation。此后 reconciliation 不再观察该 allocation。
+
+其他观察结果均保留归属及其诊断：`paused`、`running` 或未知原生状态、身份不匹配、超时或传输错误、未知创建、已记录的 restore，或存在 Runtime 实时连接。`KillCompute` 失败时不做任何修改，并发的归档、删除或计算阶段变更优先。节点离线时 Core 从不执行此操作，因为没有节点就无权停止计算资源。续接保留文件系统并使用已记录的原生 Session ID；Harness 恢复出错时执行失败，不创建另一个原生 Session。Core 不重放已中断或已完成的输入。[OpenAI 兼容性](../../contracts/agents-api/zh/index.md)记录已通过资格验证的续接场景，包括完成确认后立即崩溃。任意崩溃受损原生历史的完整性仍未通过资格验证；身份检查无法检测已截断但仍可解析的历史尾部。
 
 ## 超时与限制 {#timeouts-and-limits}
 

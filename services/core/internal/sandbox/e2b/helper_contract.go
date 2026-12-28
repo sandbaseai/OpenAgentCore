@@ -24,8 +24,10 @@ func HelperOperations() []string {
 }
 
 // HelperErrors are sanitized wire outcomes; an empty code denotes success.
+// rate_limited triggers cooldown for 429 or 503. Only a settled rejection
+// proves creation absence. An ambiguous 503 leaves Create pending.
 func HelperErrors() []string {
-	return []string{"", "invalid", "ownership", "exists", "not_found", "command_unconfirmed", "unconfirmed", "template_invalid", "team_mismatch", "unauthorized", "checkpoint_unusable"}
+	return []string{"", "invalid", "ownership", "exists", "not_found", "command_unconfirmed", "unconfirmed", "template_invalid", "team_mismatch", "unauthorized", "checkpoint_unusable", "rate_limited"}
 }
 
 // Validate checks the operation envelope before the helper can start. Native
@@ -91,10 +93,17 @@ type Response struct {
 	Templates       []TemplateSummary `json:",omitempty"`
 	Builds          []ReadyBuild      `json:",omitempty"`
 	Observation     *Observation      `json:",omitempty"`
+	// APIAnswered requires a non-capacity HTTP response from the control plane.
+	APIAnswered bool `json:",omitempty"`
+	// Upstream accompanies an error caused by an E2B API refusal.
+	Upstream *Upstream `json:",omitempty"`
 }
 
 func (r Response) Validate() error {
 	if r.Version != ProtocolVersion || !slices.Contains(HelperErrors(), r.ErrorCode) {
+		return sandbox.ErrInvalid
+	}
+	if r.Upstream != nil && (r.ErrorCode == "" || r.Upstream.validate() != nil) {
 		return sandbox.ErrInvalid
 	}
 	return nil

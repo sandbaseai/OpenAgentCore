@@ -62,6 +62,8 @@ type runtimeManager struct {
 	active              sync.WaitGroup
 	failed              chan error
 	inventory           chan struct{}
+	// capacityRetry is Dispatcher.SandboxCapacityRetry for every node lifecycle.
+	capacityRetry time.Duration
 }
 
 type runtimeNode struct {
@@ -111,6 +113,7 @@ func (m *runtimeManager) node(id string) (*runtimeNode, error) {
 			lease: m.lease, registry: m.registry, config: m.config, nodeID: id,
 			gate: make(chan struct{}, 1), ctx: ctx, stop: stop,
 			connections: make(map[string]*runtimeConnection), connectionWake: make(chan *runtimegateway.Session, 1), wakeHints: make(chan struct{}, 1), pendingWake: make(chan struct{}, 1), hintDestination: m.hintDestination, placementWake: m.placementWake, scheduleWake: m.scheduleWake,
+			capacityRetry: m.capacityRetry,
 		}}
 		m.nodes[id] = n
 	}

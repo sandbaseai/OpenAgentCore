@@ -14,11 +14,11 @@ from uuid import uuid4
 
 import httpx
 from e2b import Sandbox, SandboxState
-from e2b.exceptions import AuthenticationException, SandboxException, SandboxNotFoundException
+from e2b.exceptions import AuthenticationException, RateLimitException, SandboxException, SandboxNotFoundException, ServiceBusyException
 
 import provider
 from provider import Provider
-from sdk import restore, run
+from sdk import restore, run, sdk_options
 from state import Failure, Receipt
 from helper_contract_generated import PROTOCOL_VERSION
 
@@ -216,6 +216,44 @@ class ProviderTest(Fixture):
         self.assertEqual(self.call('create')['ErrorCode'], 'exists')
         self.api.create.assert_called_once()
 
+    def test_kill_without_any_receipt_settles_absence(self):
+        # No receipt under the allocation lock: Create never reached E2B.
+        killed = self.call('kill')
+        self.assertEqual(killed['ErrorCode'], '')
+        self.assertEqual(killed['Info']['State'], 'absent')
+        self.assertTrue(killed['Info']['CreateSettled'])
+        self.api.kill.assert_not_called()
+        self.assertEqual(self.record()['status'], 'killed')
+        missing = self.call('inspect')
+        self.assertEqual(missing['ErrorCode'], '')
+        self.assertEqual(missing['Info']['State'], 'absent')
+        self.assertTrue(missing['Info']['CreateSettled'])
+        self.assertEqual(self.call('create')['ErrorCode'], 'exists')
+        self.api.create.assert_not_called()
+
+    def test_known_sandbox_missing_upstream_is_killed_and_compute_not_found(self):
+        self.call('create')
+        self.api.get_info.side_effect = SandboxNotFoundException()
+        compute = {'Name': 'oac-g0', 'Generation': 0, 'ID': self.cloud.sandbox_id}
+        self.request['Compute'] = compute
+        self.assertEqual(self.call('compute')['ErrorCode'], 'not_found')
+        self.assertEqual(self.call('kill_compute')['ErrorCode'], '')
+        self.api.kill.assert_not_called()
+        self.assertEqual(self.record()['status'], 'killed')
+
+    def test_missing_recorded_sandbox_reports_upstream_not_found(self):
+        import state
+        self.call('create')
+        state.upstream_status(reset=True)
+        self.api.get_info.side_effect = SandboxNotFoundException()
+        self.assertEqual(self.call('inspect')['Info']['State'], 'absent')
+        self.assertEqual(state.upstream_status(reset=True), 404)
+        self.api.get_info.side_effect = None
+        self.api.kill.return_value = False
+        self.api.kill.side_effect = lambda *args, **kwargs: (setattr(self.api.get_info, 'side_effect', SandboxNotFoundException()), False)[1]
+        self.assertEqual(self.call('kill')['ErrorCode'], '')
+        self.assertEqual(state.upstream_status(reset=True), 404)
+
     def test_explicit_rejected_create_has_successful_absence_proof(self):
         self.api.create.side_effect = AuthenticationException('secret diagnostic')
         self.assertTrue(self.call('create')['Info']['CreateSettled'])
@@ -232,6 +270,80 @@ class ProviderTest(Fixture):
                 self.assertTrue(missing['Info']['CreateSettled'])
                 self.assertEqual(self.record(), rejection)
         self.assertEqual(self.api.mock_calls, [])
+
+    def test_rate_limited_create_settles_absence_and_reports_the_refusal(self):
+        for error, observed, expected in [
+                (RateLimitException('429: Rate limit exceeded - private detail'),
+                 {'status': 429, 'code': 'rate_limit_exceeded', 'retry_after': 7},
+                 {'Status': 429, 'Code': 'rate_limit_exceeded', 'RetryAfterSeconds': 7}),
+                (ServiceBusyException('503: busy'),
+                 {'status': 503, 'capacity': True, 'code': 'sandbox_capacity_unavailable', 'retry_after': 0},
+                 {'Status': 503, 'Code': 'sandbox_capacity_unavailable'})]:
+            with self.subTest(status=expected['Status']):
+                self.reference['AllocationID'] = str(uuid4())
+                self.request['Bootstrap']['AllocationID'] = self.reference['AllocationID']
+                self.api.reset_mock()
+                self.api.create.side_effect = error
+                with patch.dict('sdk.refusal', observed, clear=True):
+                    result = self.call('create')
+                self.assertEqual(result['ErrorCode'], 'rate_limited')
+                self.assertEqual(result['Upstream'], expected)
+                self.assertEqual((result['Info']['State'], result['Info']['CreateSettled']), ('absent', True))
+                self.assertNotIn('private', json.dumps(result))
+                # The allocation's Create is spent; Core retries under a fresh Reference.
+                self.assertEqual(self.call('create')['ErrorCode'], 'exists')
+                self.assertEqual(self.call('kill')['ErrorCode'], '')
+                self.api.create.assert_called_once()
+
+    def test_ambiguous_503_cools_down_without_settling_or_replaying_create(self):
+        import httpx
+        from e2b import Sandbox as RealSandbox
+        for body in [dict(text='<html>service unavailable</html>'),
+                     dict(json={'code': 503, 'message': 'busy'}),
+                     dict(json={'code': 503, 'message': 'busy', 'error_code': 'creation_unknown'}),
+                     dict(json={'error': 'sandbox_capacity_unavailable'})]:
+            with self.subTest(body=body):
+                self.reference['AllocationID'] = str(uuid4())
+                self.request['Bootstrap']['AllocationID'] = self.reference['AllocationID']
+                handler = Mock(return_value=httpx.Response(503, headers={'Retry-After': '3'}, **body))
+                with patch('provider.Sandbox', RealSandbox), patch.dict('sdk.refusal', clear=True), \
+                        patch('sdk._sdk_transport', return_value=httpx.MockTransport(handler)):
+                    result = self.call('create')
+                    self.assertEqual(result['ErrorCode'], 'rate_limited')
+                    self.assertEqual(result['Upstream']['RetryAfterSeconds'], 3)
+                    self.assertEqual((result['Info']['State'], result['Info']['CreateSettled']), ('unknown', False))
+                    self.assertEqual(self.call('create')['ErrorCode'], 'exists')
+                    handler.assert_called_once()
+
+    def test_explicit_capacity_refusal_settles_create(self):
+        import httpx
+        from e2b import Sandbox as RealSandbox
+        response = httpx.Response(503, json={'code': 503, 'error_code': 'sandbox_capacity_unavailable', 'message': 'busy'})
+        with patch('provider.Sandbox', RealSandbox), patch.dict('sdk.refusal', clear=True), \
+                patch('sdk._sdk_transport', return_value=httpx.MockTransport(lambda request: response)):
+            result = self.call('create')
+        self.assertEqual(result['ErrorCode'], 'rate_limited')
+        self.assertEqual((result['Info']['State'], result['Info']['CreateSettled']), ('absent', True))
+
+    def test_rate_limited_kill_keeps_the_sandbox_owned(self):
+        self.assertEqual(self.call('create')['ErrorCode'], '')
+        self.api.kill.side_effect = RateLimitException('429: Rate limit exceeded')
+        result = self.call('kill')
+        self.assertEqual((result['ErrorCode'], result['Upstream']), ('rate_limited', {'Status': 429}))
+        self.assertNotEqual(self.record()['status'], 'killed')
+        self.api.kill.side_effect = None
+        self.api.list.return_value = SimpleNamespace(has_next=False)
+        self.api.get_info.side_effect = [self.cloud, SandboxNotFoundException('gone')]
+        self.assertEqual(self.call('kill')['ErrorCode'], '')
+        self.assertEqual(self.record()['status'], 'killed')
+
+    def test_rate_limited_observation_is_reported(self):
+        self.request['Compute'] = {'Generation': 0, 'Name': 'n', 'ID': ''}
+        self.assertEqual(self.call('create')['ErrorCode'], '')
+        self.api.get_info.side_effect = RateLimitException('429: Rate limit exceeded')
+        self.assertEqual(self.call('inspect')['ErrorCode'], 'rate_limited')
+        result = self.call('compute')
+        self.assertEqual((result['ErrorCode'], result['Upstream']), ('rate_limited', {'Status': 429}))
 
     def test_other_empty_receipts_still_require_cloud_discovery(self):
         for status, settled in [('create_pending', False), ('rejected', False), ('killed', True)]:
@@ -371,6 +483,76 @@ class SDKTest(unittest.TestCase):
         client.commands.run.assert_called_once()
 
 
+class RefusalTest(unittest.TestCase):
+    """The pinned SDK's own Create path through the refusal observer."""
+    def create(self, response):
+        import httpx
+        import sdk
+        from e2b import Sandbox as RealSandbox
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            return response
+        with patch('sdk._sdk_transport', return_value=httpx.MockTransport(handler)), patch.dict('sdk.refusal', clear=True):
+            config = {'APIKey': 'private-account-secret', 'APIURL': 'https://api.e2b.app', 'Domain': 'e2b.app'}
+            with self.assertRaises(Exception) as caught:
+                RealSandbox.create(template='t', **sdk_options(config, lambda: 5))
+            return seen, caught.exception, sdk.rate_limited(caught.exception), sdk.upstream(caught.exception)
+
+    def test_rate_limit_keeps_status_code_and_retry_after(self):
+        import httpx
+        seen, error, limited, refusal = self.create(httpx.Response(429, headers={'Retry-After': '9'},
+                                                                   json={'code': 'rate_limit_exceeded', 'message': 'private detail'}))
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(limited)
+        self.assertEqual(refusal, {'Status': 429, 'Code': 'rate_limit_exceeded', 'RetryAfterSeconds': 9})
+
+    def test_capacity_without_retry_after_and_long_retry_after_are_bounded(self):
+        import httpx
+        _, _, limited, refusal = self.create(httpx.Response(503, json={'error': {'code': 'no capacity!'}}))
+        self.assertTrue(limited)
+        self.assertEqual(refusal, {'Status': 503})
+        _, _, _, refusal = self.create(httpx.Response(429, headers={'Retry-After': '999999'}, text='not json'))
+        self.assertEqual(refusal, {'Status': 429, 'RetryAfterSeconds': 3600})
+
+    def test_other_refusals_are_not_rate_limits(self):
+        import httpx
+        _, _, limited, refusal = self.create(httpx.Response(400, json={'code': 400, 'message': 'bad'}))
+        self.assertFalse(limited)
+        self.assertEqual(refusal, {'Status': 400})
+
+
+    def test_generated_client_refusals_report_rate_limits(self):
+        """Wrappers over the generated client, which returns a 429 or 503 instead
+        of raising, report rate_limited with the sanitized refusal."""
+        import httpx
+        reference = {key: str(uuid4()) for key in ['TenantID', 'EnvironmentID', 'AllocationID']}
+        config = {'InstallationID': str(uuid4()), 'APIKey': 'private-account-secret', 'APIURL': 'https://api.e2b.app',
+                  'Domain': 'e2b.app', 'Template': 'test:' + str(uuid4()), 'TimeoutSeconds': 120}
+        deadline = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+        for status, body, want in (
+                (429, {'code': 'rate_limit_exceeded', 'message': 'private detail'},
+                 {'Status': 429, 'Code': 'rate_limit_exceeded', 'RetryAfterSeconds': 4}),
+                (503, {'message': 'private detail'}, {'Status': 503, 'RetryAfterSeconds': 4})):
+            def handler(request):
+                return httpx.Response(status, headers={'Retry-After': '4'}, json=body)
+            for operation in ('list_templates', 'list_builds', 'validate_deployment', 'verify_credential'):
+                with self.subTest(status=status, operation=operation):
+                    request = {'Version': PROTOCOL_VERSION, 'Operation': operation, 'Config': config,
+                               'Reference': reference, 'References': [reference], 'Deadline': deadline}
+                    with patch('sdk._sdk_transport', return_value=httpx.MockTransport(handler)), patch.dict('sdk.refusal', clear=True):
+                        result = Provider(request).execute()
+                    self.assertEqual((result['ErrorCode'], result.get('Upstream')), ('rate_limited', want))
+                    self.assertNotIn('private', json.dumps(result))
+            with self.subTest(status=status, operation='read_metrics'):
+                import sdk
+                with patch('sdk._sdk_transport', return_value=httpx.MockTransport(handler)), patch.dict('sdk.refusal', clear=True):
+                    with self.assertRaises(Failure) as caught:
+                        sdk.read_metrics(config, 'sandbox-id', lambda: 5)
+                self.assertEqual((caught.exception.code, caught.exception.upstream), ('rate_limited', want))
+
+
 class TemplateCheckTest(unittest.TestCase):
     def exit_code(self, files):
         with tempfile.TemporaryDirectory() as root:
@@ -433,6 +615,20 @@ class CheckpointTest(Fixture):
         self.api.connect.assert_called_once()
         self.resume(snapshot)
         self.api.connect.assert_called_once()
+
+    def test_lost_receipt_cannot_prove_generation_absent_or_owned(self):
+        self.api.pause.side_effect = lambda *a, **k: self.paused()
+        snapshot = self.suspend()['State']['Snapshot']
+        self.api.connect.side_effect = lambda *a, **k: (setattr(self.cloud, 'state', 'running'), self.cloud)[1]
+        self.assertEqual(self.resume(snapshot)['ErrorCode'], '')
+        next(Path(self.temporary.name).glob('*.json')).unlink()
+        for generation in (1, 0):
+            self.request['Compute'] = self.compute(generation)
+            self.assertEqual(self.call('compute')['ErrorCode'], 'unconfirmed')
+            self.assertEqual(self.call('kill_compute')['ErrorCode'], 'unconfirmed')
+        self.request['Snapshot'] = snapshot
+        self.assertEqual(self.call('delete_snapshot')['ErrorCode'], 'unconfirmed')
+        self.api.kill.assert_not_called()
 
     def test_superseded_generation_owns_nothing(self):
         self.api.pause.side_effect = lambda *a, **k: self.paused()

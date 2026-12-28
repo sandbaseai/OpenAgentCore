@@ -132,7 +132,7 @@ class BuildValidationTest(unittest.TestCase):
             validate_deployment(self.config, lambda: 5)
         self.assertEqual(error.exception.code, 'unconfirmed')
         self.assertEqual(get.call_count, 2)
-        get.return_value = SimpleNamespace(status_code=503, parsed=None)
+        get.return_value = SimpleNamespace(status_code=500, parsed=None)
         with self.assertRaises(Failure) as error:
             validate_deployment(self.config, lambda: 5)
         self.assertEqual(error.exception.code, 'unconfirmed')

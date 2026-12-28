@@ -16,8 +16,9 @@ from e2b import Sandbox, SandboxQuery, SandboxState
 from e2b.api.client.models.sandbox_metric import SandboxMetric
 from e2b.exceptions import AuthenticationException, FileNotFoundException, SandboxNotFoundException
 
-from sdk import connection_material, definitely_rejected, list_builds, list_templates, read_metrics, restore, run, sdk_options, validate_deployment, verify_team_template
-from state import Failure, Receipt, private_root, read_receipt
+from sdk import (connection_material, definitely_rejected, list_builds, list_templates, rate_limited, read_metrics, restore, run,
+                 sdk_options, upstream, validate_deployment, verify_team_template)
+from state import Failure, Receipt, private_root, read_receipt, record_upstream
 from helper_contract_generated import (PROTOCOL_VERSION, OPERATIONS, REQUEST_FIELDS, REFERENCE_FIELDS,
     MAX_CREDENTIAL_REFERENCES, MANAGED_BOOTSTRAP_FIELDS, MANAGED_BOOTSTRAP_REQUIRED_FIELDS, RUNTIME_BOOTSTRAP_VERSION)
 
@@ -184,6 +185,18 @@ def network_options(bootstrap):
     return {'allow_public_traffic': False, 'deny_out': [ALL_TRAFFIC, '::/0'], 'allow_out': sorted(allowed)}
 
 
+def classified(error):
+    """The wire code and upstream refusal of an unexpected SDK error."""
+    return ('rate_limited' if rate_limited(error) else 'unconfirmed'), upstream(error)
+
+
+def failed(code, refusal=None, **fields):
+    result = dict(Version=PROTOCOL_VERSION, ErrorCode=code, **fields)
+    if refusal is not None:
+        result['Upstream'] = refusal
+    return result
+
+
 class Provider:
     def __init__(self, request):
         if (not isinstance(request, dict) or
@@ -280,7 +293,7 @@ class Provider:
                 try:
                     found.append(self.owns(Sandbox.get_info(sandbox_id, **self.options())))
                 except SandboxNotFoundException:
-                    pass
+                    record_upstream(404)
             return found
         paginator = Sandbox.list(query=SandboxQuery(metadata=self.metadata,
                                                      state=[SandboxState.RUNNING, SandboxState.PAUSED]), **self.options())
@@ -352,9 +365,11 @@ class Provider:
                                        metadata=self.metadata, lifecycle={'on_timeout': 'kill', 'auto_resume': False},
                                        network=network_options(bootstrap), **self.options())
         except Exception as error:
+            record_upstream(error)
             if definitely_rejected(error):
                 self.receipt.save(status='rejected', settled=True)
-            raise Failure('unconfirmed') from None
+            # An ambiguous 503 starts cooldown but leaves the allocation pending.
+            raise Failure('rate_limited' if rate_limited(error) else 'unconfirmed', upstream(error)) from None
         self.receipt.save(status='created', ids=[cloud.sandbox_id], connection=connection_material(cloud))
         # A create response must not steer envd traffic to an unrelated host.
         self.check_domain(cloud.sandbox_domain)
@@ -416,10 +431,15 @@ class Provider:
         # The allocation flock excludes any still-running local Create helper.
         # A matching actual VM proves the original request reached allocation.
         known = bool((self.receipt.data or {}).get('ids'))
-        if not known and not (self.receipt.data or {}).get('settled'):
+        # Create commits its receipt under this lock before any SDK call, and
+        # discovery records every labelled sandbox, so a still-absent receipt
+        # proves Create never reached E2B.
+        if not known and not (self.receipt.data or {}).get('settled') and self.receipt.data is not None:
             raise Failure('unconfirmed')
         for cloud in found:
-            Sandbox.kill(cloud.sandbox_id, **self.options())
+            # The SDK reports an already-deleted sandbox (HTTP 404) as False.
+            if not Sandbox.kill(cloud.sandbox_id, **self.options()):
+                record_upstream(404)
         if self.discover():
             raise Failure('unconfirmed')
         self.receipt.save(status='killed', settled=True, bootstrap_complete=False, connection=None)
@@ -461,7 +481,11 @@ class Provider:
     # One sandbox spans every generation. The receipt's generation says which
     # incarnation owns it: pause leaves it as the snapshot and resume advances it.
     def generation(self):
-        return (self.receipt.data or {}).get('generation', 0)
+        # Discovery can rebuild IDs but cannot tell which generation owns them.
+        data = self.receipt.data or {}
+        if not data.get('status'):
+            raise Failure('unconfirmed')
+        return data.get('generation', 0)
 
     def current(self, compute):
         """The sandbox of the exact current incarnation; any other generation is absent."""
@@ -596,6 +620,7 @@ class Provider:
                 raise Failure('ownership')
             self.check_domain(connected.sandbox_domain)
         except SandboxNotFoundException:
+            record_upstream(404)
             # Dispatched: the outcome is unknown and the attempt stays open.
             raise Failure('unconfirmed') from None
         cloud = self.qualified(self.owns(Sandbox.get_info(cloud.sandbox_id, **self.options())))
@@ -684,12 +709,14 @@ class Provider:
                 verify_team_template(self.config, self.remaining)
                 build = validate_deployment(self.config, self.remaining)
                 return {'Version': PROTOCOL_VERSION, 'DeploymentValid': True, 'TemplateBuild': build, 'ErrorCode': ''}
-            except AuthenticationException:
-                return {'Version': PROTOCOL_VERSION, 'ErrorCode': 'unauthorized'}
+            except AuthenticationException as error:
+                record_upstream(error)
+                return failed('unauthorized', upstream(error))
             except Failure as error:
-                return {'Version': PROTOCOL_VERSION, 'ErrorCode': error.code}
-            except Exception:
-                return {'Version': PROTOCOL_VERSION, 'ErrorCode': 'unconfirmed'}
+                return failed(error.code, error.upstream)
+            except Exception as error:
+                record_upstream(error)
+                return failed(*classified(error))
         with Receipt(self.q, self.remaining) as self.receipt:
             try:
                 operation = self.q['Operation']
@@ -715,12 +742,13 @@ class Provider:
                 return {'Version': PROTOCOL_VERSION, 'Info': self.info(cloud, absent=cloud is None), 'ErrorCode': ''}
             except Failure as error:
                 if self.q['Operation'] in COMPUTE_OPERATIONS:
-                    return {'Version': PROTOCOL_VERSION, 'ErrorCode': error.code}
+                    return failed(error.code, error.upstream)
                 info = self.info()
                 if error.code == 'not_found':
                     info = dict(self.reference, ProviderID='', State='absent', BootstrapComplete=False, CreateSettled=False)
-                return {'Version': PROTOCOL_VERSION, 'Info': info, 'ErrorCode': error.code}
-            except Exception:
+                return failed(error.code, error.upstream, Info=info)
+            except Exception as error:
+                record_upstream(error)
                 if self.q['Operation'] in COMPUTE_OPERATIONS:
-                    return {'Version': PROTOCOL_VERSION, 'ErrorCode': 'unconfirmed'}
-                return {'Version': PROTOCOL_VERSION, 'Info': self.info(), 'ErrorCode': 'unconfirmed'}
+                    return failed(*classified(error))
+                return failed(*classified(error), Info=self.info())

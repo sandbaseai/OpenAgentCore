@@ -10,10 +10,11 @@ import logging
 import os
 import sys
 
+import sdk
 from provider import Provider
 from helper_contract_generated import (SDK_VERSION, PROTOCOL_VERSION, MAX_REQUEST, MAX_RESPONSE,
                                        RESPONSE_FIELDS, ERROR_CODES)
-from state import Failure
+from state import Failure, upstream_status
 
 
 def valid_response(result):
@@ -32,9 +33,22 @@ def helper_stage(stage, started, completed):
         pass
 
 
+def helper_upstream():
+    """The latest non-success E2B API status, a bounded integer and nothing else."""
+    status = upstream_status(reset=True)
+    if status is None:
+        return
+    try:
+        sys.stderr.write(json.dumps({'event': 'e2b_helper_upstream', 'status': status}) + '\n')
+    except Exception:
+        pass
+
+
 def main():
+    sdk.api_answered = False
     logging.disable(logging.CRITICAL)
     os.umask(0o077)
+    upstream_status(reset=True)
     # Private SDK routing selectors may otherwise override the official cloud.
     for key in list(os.environ):
         if key.startswith(('E2B_', 'PYTHON')):
@@ -75,6 +89,9 @@ def main():
     finally:
         if not startup_recorded:
             helper_stage('helper_startup', _HELPER_STARTED, False)
+        helper_upstream()
+    if sdk.api_answered and isinstance(result, dict):
+        result['APIAnswered'] = True
     serialization_started = time.monotonic_ns()
     serialized = False
     try:

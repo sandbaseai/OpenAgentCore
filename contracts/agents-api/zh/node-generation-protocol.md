@@ -1,7 +1,7 @@
 ---
 title: "沙箱节点协议"
 source: contracts/agents-api/node-generation-protocol.md
-source_hash: 78fca3a808fea42a96c020ce78178637e81d0c90ab7fe6827c011ec6f0b272c1
+source_hash: aef568dff19747e76da108a73254992583c8d7a12f78000c2cdddaaa08e507ee
 ---
 
 沙箱节点协议连接 Core 与 microsandbox 主机：主机针对其本地提供商执行提供商操作，并报告就绪状态、主机测量值及其持有的部署代次。
@@ -101,10 +101,13 @@ Core 发送包含以下内容的 `request` 帧：
 | --- | --- |
 | `invalid`、`ownership`、`exists`、`not_found` | `ErrInvalid`、`ErrOwnership`、`ErrExists`、`ErrNotFound` |
 | `command_unconfirmed` | `ErrCommandUnconfirmed` |
+| `capacity` / `capacity:<ns>` | 仅适用于 `create` 的 `ErrCapacity`。可选等待时间对应 `CapacityError.RetryAfter`，单位为纳秒。 |
 | `checkpoint_unusable` | `ErrCheckpointUnusable`，`resume` 的结果 |
 | `observation_unavailable`、`runtime_not_running` | 对应的观察结果 |
 | `unsupported` | 该操作被声明为不支持；见下文 |
 | `unconfirmed` 或任何其他值 | 结果未知 |
+
+容量拒绝必须携带引用完全匹配的 `info`，其中 `State="absent"`、`CreateSettled=true`、提供商 ID 为空且引导未完成，不得附带其他结果。等待时间为零时用 `capacity`。非零时用 1 到 9223372036854775807 之间的十进制整数，不带符号或前导零。等待时间或回执无效时，结果保持未确认。旧版本将未知错误码视为未确认。
 
 失败响应不携带结果，唯一的例外是作为精确引用 `CreateSettled` 回执的 `info` 结果：即便已确认的原生 Create 在后续检查中失败，仍可证明该尝试已有确定结果。超时、响应丢失或断连属于不可用或不确定情况，绝不能证明资源不存在；发生这些情况后，Core 绝不重放变更操作，而是改为观察原始操作。[沙箱提供商协议](../../../docs/zh/sandbox-provider.md#operation-outcomes-and-retries) 定义了每种结果。
 

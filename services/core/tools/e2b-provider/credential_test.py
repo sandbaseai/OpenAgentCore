@@ -43,7 +43,8 @@ class TeamTemplateTest(unittest.TestCase):
     def test_unauthorized_and_repeated_cursor_fail_closed(self, listing, client):
         config = {'Template': 'owned:build', 'APIKey': 'synthetic'}
         for response, code in [(SimpleNamespace(status_code=401), 'unauthorized'),
-                               (SimpleNamespace(status_code=503), 'unconfirmed'),
+                               (SimpleNamespace(status_code=500), 'unconfirmed'),
+                               (SimpleNamespace(status_code=503), 'rate_limited'),
                                (SimpleNamespace(status_code=200, parsed=[], headers={'x-next-token': 'same'}), 'unconfirmed')]:
             listing.return_value = response
             with self.assertRaises(Failure) as error:

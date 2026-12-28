@@ -103,6 +103,7 @@ func StartWorker(ctx context.Context, dispatcher *Dispatcher, owner Owner) (_ *W
 		return nil, err
 	}
 	worker.runtimes.scheduleWake = worker.scheduleWake
+	worker.runtimes.capacityRetry = dispatcher.SandboxCapacityRetry
 	defer func() {
 		if err != nil {
 			worker.runtimes.stop()

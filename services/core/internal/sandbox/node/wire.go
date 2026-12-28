@@ -9,6 +9,8 @@ import (
 	"errors"
 	"github.com/MiniMax-AI/OpenAgentCore/internal/runtimebootstrap"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/providercontract"
@@ -170,12 +172,55 @@ func errorCode(err error) string {
 		return "not_found"
 	case errors.Is(err, sandbox.ErrCommandUnconfirmed):
 		return "command_unconfirmed"
+	case errors.Is(err, sandbox.ErrCapacity):
+		var multiple interface{ Unwrap() []error }
+		if errors.As(err, &multiple) {
+			return "unconfirmed"
+		}
+		var refused *sandbox.CapacityError
+		if errors.As(err, &refused) {
+			if refused == nil || refused.RetryAfter < 0 {
+				return "unconfirmed"
+			}
+			if refused.RetryAfter > 0 {
+				return "capacity:" + strconv.FormatInt(int64(refused.RetryAfter), 10)
+			}
+		}
+		return "capacity"
 	case errors.Is(err, sandbox.ErrCheckpointUnusable):
 		return "checkpoint_unusable"
 	default:
 		return "unconfirmed"
 	}
 }
+
+// Only a settled refusal of this exact Create authorizes a fresh allocation.
+func (q request) capacityReceipt(out response) bool {
+	return q.Operation == "create" && validReference(q.Reference) && creationSettled(out.Info, q.Reference) &&
+		out.Info.State == "absent" && out.Unsupported == nil && out.Compute == nil && out.State == nil &&
+		out.Command == nil && out.Sample == nil && !out.Restored
+}
+
+// Keep the hint in error_code: older peers reject unknown JSON members but
+// conservatively map unknown codes to unconfirmed.
+func (q request) result(out response) (response, error) {
+	if !strings.HasPrefix(out.ErrorCode, "capacity") {
+		return out, responseError(out)
+	}
+	if !q.capacityReceipt(out) {
+		return response{}, uncertain(q.Operation, nil)
+	}
+	if out.ErrorCode == "capacity" {
+		return out, sandbox.ErrCapacity
+	}
+	raw, ok := strings.CutPrefix(out.ErrorCode, "capacity:")
+	ns, err := strconv.ParseInt(raw, 10, 64)
+	if !ok || err != nil || ns <= 0 || strconv.FormatInt(ns, 10) != raw {
+		return response{}, sandbox.ErrComputeUnconfirmed
+	}
+	return out, &sandbox.CapacityError{RetryAfter: time.Duration(ns)}
+}
+
 func responseError(out response) error {
 	if out.ErrorCode == "unsupported" {
 		if out.Unsupported == nil || operationWire(out.Unsupported.Operation) == "" {
@@ -372,6 +417,9 @@ func execute(ctx context.Context, p sandbox.SandboxProvider, q request) (respons
 		out.Command = nil
 		out.Compute = nil
 		out.Restored = false
+	}
+	if errors.Is(err, sandbox.ErrCapacity) && (!q.capacityReceipt(out) || !strings.HasPrefix(out.ErrorCode, "capacity")) {
+		out = response{ID: q.ID, ConnectionID: q.ConnectionID, ErrorCode: "unconfirmed"}
 	}
 	return out, err
 }

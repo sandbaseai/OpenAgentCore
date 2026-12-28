@@ -11,10 +11,36 @@ from helper_contract_generated import ERROR_CODES
 
 
 class Failure(Exception):
-    def __init__(self, code):
+    """A sanitized helper outcome; upstream is the E2B API refusal behind it."""
+    def __init__(self, code, upstream=None):
         if code not in ERROR_CODES or not code:
             raise ValueError('Unknown helper error code')
         self.code = code
+        self.upstream = upstream
+
+
+_upstream = {'status': None}
+
+
+def record_upstream(value):
+    """Keep the latest non-success E2B API status for the parent's call log.
+
+    Accepts an HTTP status, an SDK response or an SDK exception; anything else,
+    including transport failures without a status, records nothing."""
+    # The SDK reports response statuses as http.HTTPStatus, an int subclass.
+    status = value if isinstance(value, int) else getattr(value, 'status_code', None)
+    if status is None:
+        status = {'AuthenticationException': 401, 'RateLimitException': 429,
+                  'ServiceBusyException': 503}.get(type(value).__name__)
+    if isinstance(status, int) and not isinstance(status, bool) and 300 <= status <= 599:
+        _upstream['status'] = int(status)
+
+
+def upstream_status(reset=False):
+    status = _upstream['status']
+    if reset:
+        _upstream['status'] = None
+    return status
 
 
 def fsync_directory(path):

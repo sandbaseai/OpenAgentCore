@@ -365,3 +365,68 @@ func TestResetArchivesRetainedSessionBeforeClearingDeployment(t *testing.T) {
 		t.Fatal("archive lost files or kept Session executable", status, fsState, err)
 	}
 }
+
+func TestReplacementRechecksHistoryAcrossDeferredCreates(t *testing.T) {
+	f := newFixture(t)
+	changes, _ := f.execution(t)
+	installation, view := f.initialize(t, changes, sandbox.Selection{Provider: "microsandbox", DeploymentSpec: testSpecification("microsandbox")})
+	node := f.enroll(t, view, deployment.Capacity{MaxActive: 1, MaxRetained: 1})
+	f.connect(t, node.NodeID)
+	key := hostedEnvironment(t, f.pool)
+	if _, err := f.pool.Exec(t.Context(), `INSERT INTO runtime_placements(environment_id,node_id,deployment_generation) VALUES($1,$2,$3)`, key.EnvironmentID, node.NodeID, view.Generation); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := changes.ReserveAllocation(t.Context(), key, installation, credentialHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	original := releaseRetainedFixture(t, f, changes, owner)
+	if _, err := f.pool.Exec(t.Context(), `UPDATE environments SET status='disconnected' WHERE id=$1`, key.EnvironmentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.TouchActivity(t.Context(), key.TenantID, key.EnvironmentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := changes.EnsurePlacement(t.Context(), key, installation); err != nil {
+		t.Fatal(err)
+	}
+	var refused []deployment.Allocation
+	for range 2 {
+		next, err := changes.ReserveAllocation(t.Context(), key, installation, credentialHash())
+		if err != nil || next.Replayed || string(next.ComputeState) != "{}" {
+			t.Fatal("new allocation inherited previous state", next.ID, err)
+		}
+		released, err := changes.DeferAbsentCreation(t.Context(), next)
+		if err != nil || !released.CapacityDeferred() {
+			t.Fatal("missing refusal receipt", err)
+		}
+		refused = append(refused, released)
+		if allowed, err := f.adapter.RetainedNativeHistory(t.Context(), key); err != nil || !allowed {
+			t.Fatal("lost retained history after refusal", err)
+		}
+
+	}
+	// Never skip an intervening device with signs of a real connection,
+	// even when an older Runtime still has the right capability.
+	checkDenied := func() {
+		t.Helper()
+		if ok, err := f.adapter.RetainedNativeHistory(t.Context(), key); err != nil || ok {
+			t.Fatal("inadmissible history", err)
+		}
+		if _, err := changes.ReserveAllocation(t.Context(), key, installation, credentialHash()); !errors.Is(err, deployment.ErrAllocationConflict) {
+			t.Fatal("unexpected replacement", err)
+		}
+	}
+	if _, err := f.pool.Exec(t.Context(), `UPDATE devices SET last_seen_at=clock_timestamp() WHERE id=$1`, refused[0].DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	checkDenied()
+	if _, err := f.pool.Exec(t.Context(), `UPDATE devices SET last_seen_at=NULL WHERE id=$1`, refused[0].DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(t.Context(), `UPDATE devices SET supported_agent_kinds='[]' WHERE id=$1`, original.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	checkDenied()
+}

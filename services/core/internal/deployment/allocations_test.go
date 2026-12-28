@@ -21,6 +21,8 @@ import (
 )
 
 type fakeReservationTx struct {
+	sessions.EnvironmentFailureTx
+	releaseFailed           func(placement.Reserved) error
 	t                       testing.TB
 	loadBoundDevice         func() (bool, error)
 	insertEnvironmentDevice func(sessions.ExecutionDevice, string) error
@@ -103,6 +105,7 @@ func (f *fakeReservationTx) InsertAllocation(allocation NewAllocation) (Allocati
 }
 
 type fakeAllocationTx struct {
+	keptPlacement         bool
 	idleSeconds           int64
 	canRetainEnvironment  func(Allocation) (bool, error)
 	t                     testing.TB
@@ -184,7 +187,8 @@ func (f *fakeAllocationTx) SettleCreation(current Allocation) (Allocation, error
 	return f.settleCreation(current)
 }
 
-func (f *fakeAllocationTx) Release(current Allocation) (Allocation, error) {
+func (f *fakeAllocationTx) Release(current Allocation, capacityDeferred bool) (Allocation, error) {
+	f.keptPlacement = capacityDeferred && current.NodeID != ""
 	if f.release == nil {
 		unexpected(f.t, "Release")
 	}
@@ -207,6 +211,7 @@ func (f *fakeAllocationTx) RecordObservation(Allocation, string) error {
 // methods cover a Session without an active Turn, pending input or input
 // activity change.
 type fakeCleanupTx struct {
+	recordFailure        func(string, string) error
 	canRetainEnvironment func(Allocation) (bool, error)
 	*fakeAllocationTx
 	revokeDevice         func(Allocation) error
@@ -233,7 +238,7 @@ func (f *fakeCleanupTx) RevokeDevice(current Allocation) error {
 	return f.revokeDevice(current)
 }
 
-func (f *fakeCleanupTx) RequestCleanup(current Allocation) (Allocation, error) {
+func (f *fakeCleanupTx) RequestCleanup(current Allocation, _ bool) (Allocation, error) {
 	if f.requestCleanup == nil {
 		unexpected(f.t, "RequestCleanup")
 	}
@@ -282,9 +287,11 @@ func (f *fakeCleanupTx) CancelPendingInput(context.Context) error {
 	return f.cancelPendingInput()
 }
 
-func (f *fakeCleanupTx) RecordEnvironmentFailure(context.Context, string, string, *sessions.ProvisioningFailureDetail) (time.Time, error) {
-	unexpected(f.t, "RecordEnvironmentFailure")
-	return time.Time{}, nil
+func (f *fakeCleanupTx) RecordEnvironmentFailure(_ context.Context, environment, reason string, _ *sessions.ProvisioningFailureDetail) (time.Time, error) {
+	if f.recordFailure == nil {
+		unexpected(f.t, "RecordEnvironmentFailure")
+	}
+	return time.Time{}, f.recordFailure(environment, reason)
 }
 
 func (f *fakeCleanupTx) RequestTurnCancel(context.Context, string) error {
@@ -580,6 +587,78 @@ func TestCleanupRevokesSettlesTheSessionThenReleases(t *testing.T) {
 	}
 }
 
+// A deferred capacity refusal revokes and releases the allocation without
+// touching the live Session; its pending input waits for a fresh allocation.
+func TestStandaloneCreationWaitsUntilCapacityExhaustion(t *testing.T) {
+	owner := Allocation{ID: uuid.NewString(), DeviceID: uuid.NewString(), EnvironmentID: uuid.NewString(), TenantID: uuid.NewString(), ProviderKey: uuid.NewString(), State: "creating", ComputePhase: "disabled"}
+	var calls []string
+	change := func(name string, apply func(*Allocation)) func(Allocation) (Allocation, error) {
+		return func(current Allocation) (Allocation, error) {
+			calls = append(calls, name)
+			apply(&current)
+			return current, nil
+		}
+	}
+	// Session-facing methods left nil fail the test when called.
+	tx := &fakeCleanupTx{
+		loadEnvironment: hostedEnvironment(owner.EnvironmentID),
+		fakeAllocationTx: &fakeAllocationTx{t: t,
+			loadAllocation: func() (Allocation, error) { calls = append(calls, "LoadAllocation"); return owner, nil },
+			settleCreation: change("SettleCreation", func(a *Allocation) { a.CreateSettled = true }),
+			release:        change("Release", func(a *Allocation) { a.State = "released" }),
+		},
+		revokeDevice:   func(Allocation) error { calls = append(calls, "RevokeDevice"); return nil },
+		requestCleanup: change("RequestCleanup", func(a *Allocation) { a.State = "cleanup_pending" }),
+	}
+	storage := &fakeExecutionStorage{t: t, withAllocationCleanup: func(_ context.Context, _ AllocationKey, apply func(AllocationCleanupTx) error) error {
+		return apply(tx)
+	}}
+	operations, err := NewExecutionOperations(newService(t, &fakeStorage{t: t}, &fakeReader{t: t}, testPublicURL), storage, builtin.Registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := operations.DeferAbsentCreation(t.Context(), owner)
+	want := []string{"LoadAllocation", "RevokeDevice", "LoadAllocation", "RequestCleanup", "SettleCreation", "Release"}
+	if err != nil || result.State != "released" || !result.CreateSettled || !slices.Equal(calls, want) {
+		t.Fatal("deferred creation", result.State, calls, err)
+	}
+	if tx.keptPlacement {
+		t.Fatal("direct Create retained a placement")
+	}
+	owner.NodeID, owner.DeploymentGeneration = uuid.NewString(), 3
+	owner.State, owner.ComputePhase = "creating", "disabled"
+
+	result, err = operations.DeferAbsentCreation(t.Context(), owner)
+	if err != nil || result.State != "released" || !result.CreateSettled || !tx.keptPlacement {
+		t.Fatal("node retry lost its placement", result.State, err)
+	}
+	tx.loadEnvironment = func() (sessions.Environment, error) {
+		return sessions.Environment{Status: "failed"}, nil
+	}
+	if _, err := operations.DeferAbsentCreation(t.Context(), owner); err != nil || tx.keptPlacement {
+		t.Fatal("terminal Environment retained its placement", err)
+	}
+	// A fresh refused allocation at the retry deadline must record the failure
+	// before RequestCleanup can expire an unattached Environment.
+	owner.ID, owner.DeviceID = uuid.NewString(), uuid.NewString()
+	calls = nil
+	tx.loadEnvironment = func() (sessions.Environment, error) {
+		return sessions.Environment{ID: owner.EnvironmentID, Status: "pending", Configuration: json.RawMessage(`{"type":"openai_hosted"}`)}, nil
+	}
+	tx.recordFailure = func(environment, reason string) error {
+		if environment != owner.EnvironmentID || reason != sessions.CapacityFailureReason {
+			t.Fatal("unexpected failure", environment, reason)
+		}
+		calls = append(calls, "RecordEnvironmentFailure")
+		return nil
+	}
+	result, err = operations.ReleaseCapacityRefusedCreation(t.Context(), owner)
+	want = []string{"LoadAllocation", "RevokeDevice", "LoadAllocation", "RecordEnvironmentFailure", "RequestCleanup", "SettleCreation", "Release"}
+	if err != nil || result.State != "released" || !result.CreateSettled || tx.keptPlacement || !slices.Equal(calls, want) {
+		t.Fatal("capacity exhaustion", result.State, calls, err)
+	}
+}
+
 func TestExpiredQualifiedFilesystemCleanupPreservesSessionWork(t *testing.T) {
 	owner := Allocation{ID: uuid.NewString(), DeviceID: uuid.NewString(), EnvironmentID: uuid.NewString(), TenantID: uuid.NewString(), ProviderKey: uuid.NewString(), State: "running", Expired: true, CreateSettled: true}
 	for _, deleted := range []bool{false, true} {
@@ -779,9 +858,53 @@ func TestBeginRestoreDirectKeepsAllocationAndRetention(t *testing.T) {
 	}
 }
 
-func (f *fakeReservationTx) ReleaseFailedPlacement(placement.Reserved) error {
-	unexpected(f.t, "ReleaseFailedPlacement")
-	return nil
+func (f *fakeReservationTx) ReleaseFailedPlacement(p placement.Reserved) error {
+	if f.releaseFailed == nil {
+		unexpected(f.t, "ReleaseFailedPlacement")
+	}
+	return f.releaseFailed(p)
 }
 
 func (f *fakeAllocationTx) LoadIdleSeconds() (int64, error) { return f.idleSeconds, nil }
+
+func TestFailedPreparationRechecksDeferredPlacementDemand(t *testing.T) {
+	key := AllocationKey{TenantID: uuid.NewString(), EnvironmentID: uuid.NewString()}
+	reserved := placement.Reserved{NodeID: uuid.NewString(), Generation: 3}
+	for _, test := range []struct {
+		name, status, initialization, phase string
+		generation                          uint64
+		ended, release, lapsed              bool
+	}{
+		{"transient disconnect", "pending", "pending", "disabled", 3, false, false, false},
+		{"failed", "failed", "pending", "disabled", 3, false, true, false},
+		{"expired", "expired", "pending", "disabled", 3, false, true, false},
+		{"deleted", "pending", "pending", "disabled", 3, true, true, false},
+		{"different generation", "pending", "pending", "disabled", 2, false, true, false},
+		{"initialized", "disconnected", "complete", "disabled", 3, false, false, false},
+		{"retained input lapsed", "disconnected", "complete", "disabled", 3, false, true, true},
+		{"prior compute", "pending", "pending", "running", 3, false, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			released := false
+			tx := &fakeReservationTx{t: t,
+				placementDemandLapsed: func() (bool, error) { return test.lapsed, nil },
+				lockDeployment:        func() (placement.Deployment, error) { return placement.Deployment{}, nil },
+				loadReserved:          func() (placement.Reserved, error) { return reserved, nil },
+				findAllocation: func() (Allocation, bool, error) {
+					return Allocation{NodeID: reserved.NodeID, DeploymentGeneration: test.generation, State: "released", CreateSettled: true, ComputePhase: test.phase, ComputeState: []byte(`{"capacity_deferred":true}`), Ended: test.ended}, true, nil
+				},
+				loadEnvironment: func() (sessions.Environment, error) {
+					return sessions.Environment{Status: test.status, Initialization: test.initialization}, nil
+				},
+				releaseFailed: func(p placement.Reserved) error {
+					released = p == reserved
+					return nil
+				},
+			}
+			settled, err := allocationOperations(t, tx, sessions.LockedSession{}, nil).SettleFailedPlacement(t.Context(), key, reserved, "")
+			if err != nil || released != test.release || settled != released {
+				t.Fatalf("released=%v err=%v", released, err)
+			}
+		})
+	}
+}

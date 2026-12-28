@@ -86,6 +86,11 @@ type InitializationStep struct {
 	DurationMS int64               `json:"duration_ms"`
 }
 
+// CapacityFailureReason is the safe reason for an Environment whose sandbox
+// provider kept refusing Create for rate limit or capacity until the retry
+// window ended. Nothing was allocated; a new Session may succeed later.
+const CapacityFailureReason = "Failed to provision environment: sandbox capacity is unavailable; retry later"
+
 // Provisioning step kinds for ProvisioningFailure.Step.
 const (
 	ProvisioningSetupCommand   = "setup"

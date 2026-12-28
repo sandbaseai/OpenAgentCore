@@ -107,6 +107,8 @@ type Provider struct {
 	config Config
 	caller Caller
 	now    func() time.Time
+	// gate is shared by every Provider of the same E2B API in this process.
+	gate *upstreamGate
 }
 
 var _ sandbox.SandboxProvider = (*Provider)(nil)
@@ -152,7 +154,7 @@ func NewWithCaller(c Config, caller Caller) (*Provider, error) {
 		c.Resources = &resources
 	}
 	c.Compatibility = c.compatibility()
-	return &Provider{config: c, caller: caller, now: time.Now}, nil
+	return &Provider{config: c, caller: caller, now: time.Now, gate: gateFor(c.APIURL)}, nil
 }
 
 // BuildDirect builds the Provider for one direct-mode selection.
@@ -207,8 +209,11 @@ func (p *Provider) call(ctx context.Context, operation string, r sandbox.Referen
 // exchange sends one validated helper request and maps its sanitized outcome.
 func (p *Provider) exchange(ctx context.Context, q Request) (Response, error) {
 	operation, r := q.Operation, q.Reference
-	out, err := p.caller.Call(ctx, q)
-	if errors.Is(err, errHelperNotStarted) {
+	out, err := p.gatedCall(ctx, q, true)
+	if errors.Is(err, sandbox.ErrCapacity) {
+		return unstarted(operation, r), err
+	}
+	if errors.Is(err, errHelperNotStarted) || errors.Is(err, errGateClosed) {
 		return unstarted(operation, r), sandbox.ErrComputeUnconfirmed
 	}
 	if err != nil || out.Version != ProtocolVersion {
@@ -241,6 +246,17 @@ func (p *Provider) exchange(ctx context.Context, q Request) (Response, error) {
 		return out, sandbox.ErrCheckpointUnusable
 	case "command_unconfirmed":
 		return out, sandbox.ErrCommandUnconfirmed
+	case "rate_limited":
+		// Only a refused Create proves that nothing happened; any other
+		// operation keeps the unknown outcome and is observed again.
+		if operation == "create" && out.Info != nil && out.Info.State == "absent" && out.Info.CreateSettled {
+			retryAfter := time.Duration(0)
+			if out.Upstream != nil {
+				retryAfter = time.Duration(out.Upstream.RetryAfterSeconds) * time.Second
+			}
+			return out, &sandbox.CapacityError{RetryAfter: retryAfter}
+		}
+		return out, fmt.Errorf("%w: %w", sandbox.ErrComputeUnconfirmed, errRateLimited)
 	default:
 		return out, sandbox.ErrComputeUnconfirmed
 	}
@@ -295,11 +311,13 @@ func (p *Provider) Renew(ctx context.Context, r sandbox.Reference) (sandbox.Info
 	return p.info(ctx, "renew", r, nil)
 }
 func (p *Provider) Kill(ctx context.Context, r sandbox.Reference) error {
-	out, err := p.call(ctx, "kill", r, nil, nil)
-	if err == nil && (out.Info == nil || !out.Info.CreateSettled || out.Info.State != "absent") {
-		return sandbox.ErrComputeUnconfirmed
-	}
-	return err
+	return p.retryRefused(ctx, "kill", r, func() error {
+		out, err := p.call(ctx, "kill", r, nil, nil)
+		if err == nil && (out.Info == nil || !out.Info.CreateSettled || out.Info.State != "absent") {
+			return sandbox.ErrComputeUnconfirmed
+		}
+		return err
+	})
 }
 func validCommand(c sandbox.Command) error {
 	if len(c.Args) == 0 || len(c.Stdin) > sandbox.MaxCommandInputBytes || c.Directory != "" && !filepath.IsAbs(c.Directory) {

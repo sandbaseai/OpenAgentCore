@@ -74,6 +74,10 @@ type runtimeLifecycle struct {
 	hintDestination func(string)
 	placementWake   chan<- struct{}
 	scheduleWake    chan<- struct{}
+	// capacityRetry is Dispatcher.SandboxCapacityRetry; deferred holds the
+	// capacity-refused Environments and is used only under gate.
+	capacityRetry time.Duration
+	deferred      map[string]capacityDeferral
 }
 
 func newRuntimeManager(owner Owner, deployments *deployment.Service, deploymentReader deployment.Reader, sessionReader sessions.Reader, registry *runtimegateway.Registry, config *RuntimeProvider) (*runtimeManager, error) {
@@ -218,6 +222,9 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 	if providerKey != r.config.InstallationID {
 		return deployment.Allocation{}, sandbox.ErrInvalid
 	}
+	if wait := r.capacityWait(environment, time.Now()); wait > 0 {
+		return deployment.Allocation{}, &sandbox.CapacityError{RetryAfter: wait}
+	}
 
 	if r.nodeID != "" {
 		key := deployment.AllocationKey{TenantID: tenant, EnvironmentID: environment}
@@ -239,10 +246,17 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 				}
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
-				releaseErr := r.deployment.ReleaseFailedPlacement(cleanup, key, expected)
+				// A lapsed demand can revive before the lock. No Create was
+				// attempted, so a new wake must keep its final opportunity.
+				lapsed := errors.Is(resultErr, deployment.ErrPlacementDemandLapsed)
+				expiredID := r.expiredCapacityID(cleanup, key, resultErr)
+				released, releaseErr := r.deployment.SettleFailedPlacement(cleanup, key, expected, expiredID)
 				// Input that arrived since the check was skipped as reserved; rescan now, not at the next tick.
-				if releaseErr == nil && errors.Is(resultErr, deployment.ErrPlacementDemandLapsed) {
-					r.freedSlot()
+				if releaseErr == nil && released {
+					delete(r.deferred, environment)
+					if lapsed || expiredID != "" {
+						r.freedSlot()
+					}
 				}
 				resultErr = errors.Join(resultErr, releaseErr)
 			}()
@@ -258,6 +272,28 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 	}
 	key := deployment.AllocationKey{TenantID: tenant, EnvironmentID: environment}
 	existing, lookupErr := r.reader.EnvironmentAllocation(ctx, key)
+
+	// Local preparation can consume the retry budget before another
+	// Create reaches the Provider. Never settle an allocated attempt here.
+	if lookupErr == nil && existing.CapacityDeferred() && existing.NodeID == "" && r.nodeID == "" {
+		defer func() {
+			if resultErr == nil || result.ID != "" {
+				return
+			}
+
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			expiredID := r.expiredCapacityID(cleanup, key, resultErr)
+			if expiredID == "" || expiredID != existing.ID {
+				return
+			}
+			failed, err := r.deployment.ExpireDeferredDirectCreation(cleanup, key, providerKey, expiredID)
+			if failed {
+				delete(r.deferred, environment)
+			}
+			resultErr = errors.Join(resultErr, err)
+		}()
+	}
 	if errors.Is(lookupErr, deployment.ErrNotFound) || (lookupErr == nil && existing.State == "released") {
 		if r.config.Generation == 0 {
 			return deployment.Allocation{}, ErrExecutionUnavailable
@@ -363,7 +399,12 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 }
 
 func (r *runtimeLifecycle) settleProvision(ctx context.Context, owner deployment.Allocation, info sandbox.Info, err error) (deployment.Allocation, error) {
-	if info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent" {
+	absent := info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent"
+	if errors.Is(err, sandbox.ErrCapacity) {
+		return r.settleCapacity(ctx, owner, info, err)
+	}
+	delete(r.deferred, owner.EnvironmentID)
+	if absent {
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		released, releaseErr := r.deployment.ReleaseAbsentCreation(record, owner)
 		cancel()

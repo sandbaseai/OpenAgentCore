@@ -47,5 +47,20 @@ AND demanded_at <= COALESCE(sqlc.narg(until_time)::timestamptz, statement_timest
 ORDER BY demanded_at, id LIMIT 32;
 
 -- name: IsPlacementDemandLapsed :one
--- Listed by the view but not waiting. A plain id predicate keeps an index plan under a cached generic plan, which the scan's statement could not.
-SELECT EXISTS (SELECT 1 FROM runtime_placement_demand WHERE id = $1 AND NOT waiting)::boolean;
+-- The view treats any released allocation as a replacement. A first Create
+-- already admitted and only ever deferred still owns its reservation, even
+-- when the Environment requires no setup and its workspace is already ready.
+SELECT EXISTS (
+    SELECT 1 FROM runtime_placement_demand demand
+    WHERE demand.id = $1 AND NOT demand.waiting
+      AND NOT COALESCE((
+          SELECT bool_and(a.state = 'released' AND a.create_settled
+              AND a.compute_phase = 'disabled' AND a.compute_revision = 0
+              AND a.compute_state = '{"capacity_deferred":true}'::jsonb
+              AND d.environment_id IS NOT DISTINCT FROM a.environment_id
+              AND d.revoked_at IS NOT NULL AND d.executor_key_id IS NULL
+              AND d.last_seen_at IS NULL AND d.supported_agent_kinds = '[]'::jsonb)
+          FROM runtime_allocations a JOIN devices d ON d.id = a.device_id
+          WHERE a.environment_id = demand.id
+      ), false)
+)::boolean;
