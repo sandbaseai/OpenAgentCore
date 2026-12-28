@@ -25,12 +25,13 @@ def record_upstream(value):
 
     Accepts an HTTP status, an SDK response or an SDK exception; anything else,
     including transport failures without a status, records nothing."""
-    status = value if type(value) is int else getattr(value, 'status_code', None)
+    # The SDK reports response statuses as http.HTTPStatus, an int subclass.
+    status = value if isinstance(value, int) else getattr(value, 'status_code', None)
     if status is None:
         status = {'AuthenticationException': 401, 'RateLimitException': 429,
                   'ServiceBusyException': 503}.get(type(value).__name__)
-    if type(status) is int and 300 <= status <= 599:
-        _upstream['status'] = status
+    if isinstance(status, int) and not isinstance(status, bool) and 300 <= status <= 599:
+        _upstream['status'] = int(status)
 
 
 def upstream_status(reset=False):

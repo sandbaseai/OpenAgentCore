@@ -372,6 +372,20 @@ func TestConfirmedLostUnreplaceableComputeEndsAllocation(t *testing.T) {
 	}
 }
 
+// Retention eligibility is rechecked under the Session lock: a Session that
+// became eligible after the unlocked check is never failed by absence cleanup.
+func TestAbsentComputeEndRechecksRetention(t *testing.T) {
+	f := newLostComputeFixture(t)
+	before := f.current(t)
+	if _, err := f.lifecycle.deployment.EndAbsentCompute(t.Context(), before); !errors.Is(err, deployment.ErrAllocationConflict) {
+		t.Fatal("retainable Session ended", err)
+	}
+	if current := f.current(t); current.State != "running" || current.ComputeRevision != before.ComputeRevision || f.revoked(t, f.owner.DeviceID) {
+		t.Fatal("conflict changed the allocation", current)
+	}
+	f.assertRetained(t, "disconnected")
+}
+
 func TestLostComputeReleaseSerializesWithConcurrentIntent(t *testing.T) {
 	for name, observe := range lostObservations {
 		t.Run(name, func(t *testing.T) {

@@ -132,6 +132,7 @@ class HelperTimingTest(unittest.TestCase):
         self.assertEqual(rows[-1]['stage'], 'helper_stdout_write')
 
     def test_upstream_status_is_one_bounded_integer(self):
+        from http import HTTPStatus
         from e2b.exceptions import AuthenticationException, SandboxException
         import state
 
@@ -141,7 +142,8 @@ class HelperTimingTest(unittest.TestCase):
                 raise RuntimeError('SECRET SDK body')
             return execute
         for error, expected in [(SandboxException('SECRET', status_code=404), 404), (AuthenticationException('SECRET'), 401),
-                                (TimeoutError('SECRET'), None), (200, None)]:
+                                (TimeoutError('SECRET'), None), (200, None),
+                                (SimpleNamespace(status_code=HTTPStatus(429)), 429), (True, None)]:
             with self.subTest(expected=expected):
                 with patch('main.Provider') as provider:
                     provider.return_value.execute.side_effect = failing(error)
