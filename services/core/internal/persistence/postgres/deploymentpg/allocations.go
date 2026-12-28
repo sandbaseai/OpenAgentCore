@@ -231,7 +231,7 @@ func (t *reservationTx) LoadReserved() (placement.Reserved, error) {
 	return reserved, err
 }
 
-func (t *reservationTx) CanReplaceAllocation(refusedCreation bool) (bool, error) {
+func (t *reservationTx) CanReplaceAllocation() (bool, error) {
 	current, found, err := t.FindAllocation()
 	if err != nil || !found {
 		return false, err
@@ -244,7 +244,14 @@ func (t *reservationTx) CanReplaceAllocation(refusedCreation bool) (bool, error)
 	if err != nil || !allowed {
 		return false, err
 	}
-	if refusedCreation {
+	environment, err := t.LoadEnvironment(t.ctx)
+	if err != nil {
+		return false, err
+	}
+	// An Environment that never connected, after an allocation that never
+	// entered a compute phase, retains nothing: its Create was refused, as
+	// for capacity, so a fresh allocation may follow.
+	if environment.Status == "pending" && current.ComputePhase == "disabled" {
 		return true, nil
 	}
 	return t.q.CanRetainRuntimeEnvironment(t.ctx, id)
