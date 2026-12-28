@@ -50,7 +50,8 @@ func (r *runtimeLifecycle) recordCapacity(environment string, retryAfter time.Du
 	}
 	for id, d := range r.deferred {
 		// Environments that ended or succeeded elsewhere leave no entry behind.
-		if now.Sub(d.first) > 2*window {
+		// This Environment's window is evaluated below, however late its retry.
+		if id != environment && now.Sub(d.first) > 2*window {
 			delete(r.deferred, id)
 		}
 	}

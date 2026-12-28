@@ -231,7 +231,7 @@ func (t *reservationTx) LoadReserved() (placement.Reserved, error) {
 	return reserved, err
 }
 
-func (t *reservationTx) CanReplaceAllocation() (bool, error) {
+func (t *reservationTx) CanReplaceAllocation(refusedCreation bool) (bool, error) {
 	current, found, err := t.FindAllocation()
 	if err != nil || !found {
 		return false, err
@@ -243,6 +243,9 @@ func (t *reservationTx) CanReplaceAllocation() (bool, error) {
 	allowed, err := t.q.CanReplaceRuntimeAllocation(t.ctx, id)
 	if err != nil || !allowed {
 		return false, err
+	}
+	if refusedCreation {
+		return true, nil
 	}
 	return t.q.CanRetainRuntimeEnvironment(t.ctx, id)
 }

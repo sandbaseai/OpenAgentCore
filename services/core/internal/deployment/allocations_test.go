@@ -73,7 +73,7 @@ func (f *fakeReservationTx) LoadReserved() (placement.Reserved, error) {
 	return f.loadReserved()
 }
 
-func (f *fakeReservationTx) CanReplaceAllocation() (bool, error) {
+func (f *fakeReservationTx) CanReplaceAllocation(bool) (bool, error) {
 	unexpected(f.t, "CanReplaceAllocation")
 	return false, nil
 }

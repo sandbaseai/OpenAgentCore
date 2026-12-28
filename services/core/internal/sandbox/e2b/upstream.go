@@ -44,13 +44,23 @@ var probeWait = 500 * time.Millisecond
 
 // upstreamGate holds back the helper calls of one E2B API origin, for the whole
 // Core process, once the API refused a request with 429 or 503. Calls wait out
-// the cooldown; then one probe runs alone, and only its success reopens the
-// API to every Session. Concurrent Sessions therefore never retry together.
+// the cooldown; then one probe runs alone, and only its answer reopens the API
+// to every Session. Concurrent Sessions therefore never retry together.
 type upstreamGate struct {
 	mu      sync.Mutex
 	until   time.Time
 	strikes int
+	// epoch counts refusals, so a probe admitted before the latest refusal
+	// cannot reopen the API.
+	epoch   uint64
 	probing bool
+}
+
+// gateTicket is one admitted call: the refusal epoch it saw and whether it is
+// the probe. Only the probe of the current epoch reopens the API.
+type gateTicket struct {
+	epoch uint64
+	probe bool
 }
 
 var upstreamGates sync.Map // normalized API URL → *upstreamGate
@@ -64,41 +74,45 @@ func gateFor(apiURL string) *upstreamGate {
 }
 
 // admit returns zero when a call may start now, otherwise how long to wait.
-// A zero result after refusals makes the caller the probe.
-func (g *upstreamGate) admit(now time.Time) time.Duration {
+// A call admitted after refusals is the probe.
+func (g *upstreamGate) admit(now time.Time) (time.Duration, gateTicket) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if wait := g.until.Sub(now); wait > 0 {
-		return wait
+		return wait, gateTicket{}
 	}
 	if g.strikes == 0 {
-		return 0
+		return 0, gateTicket{epoch: g.epoch}
 	}
 	if g.probing {
-		return probeWait
+		return probeWait, gateTicket{}
 	}
 	g.probing = true
-	return 0
+	return 0, gateTicket{epoch: g.epoch, probe: true}
 }
 
 // settle records the outcome of an admitted call: limited for a 429 or 503
 // refusal, answered for any other API answer, neither when the helper did not
-// report one.
-func (g *upstreamGate) settle(limited, answered bool, retryAfter time.Duration, now time.Time) time.Duration {
+// report one. Any call's refusal closes the API; a call admitted before the
+// latest refusal, or beside the probe, never reopens it.
+func (g *upstreamGate) settle(ticket gateTicket, limited, answered bool, retryAfter time.Duration, now time.Time) time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.probing = false
+	if ticket.probe {
+		g.probing = false
+	}
 	switch {
 	case limited:
 		delay := cooldownBackoff[min(g.strikes, len(cooldownBackoff)-1)]
 		// ±20% jitter keeps separate Core processes on one key apart.
 		delay = max(time.Duration(float64(delay)*(0.8+0.4*rand.Float64())), retryAfter)
 		g.strikes++
+		g.epoch++
 		if until := now.Add(delay); until.After(g.until) {
 			g.until = until
 		}
 		return g.until.Sub(now)
-	case answered:
+	case answered && ticket.probe && ticket.epoch == g.epoch:
 		g.strikes = 0
 	}
 	return 0
@@ -116,8 +130,10 @@ func (p *Provider) gatedCall(ctx context.Context, q Request, wait bool) (Respons
 	if gate == nil {
 		gate = gateFor(p.config.APIURL)
 	}
+	var ticket gateTicket
 	for {
-		delay := gate.admit(time.Now())
+		var delay time.Duration
+		delay, ticket = gate.admit(time.Now())
 		if delay == 0 {
 			break
 		}
@@ -142,7 +158,7 @@ func (p *Provider) gatedCall(ctx context.Context, q Request, wait bool) (Respons
 	if limited && out.Upstream != nil {
 		retryAfter = time.Duration(out.Upstream.RetryAfterSeconds) * time.Second
 	}
-	cooldown := gate.settle(limited, err == nil && out.Version == ProtocolVersion, retryAfter, time.Now())
+	cooldown := gate.settle(ticket, limited, err == nil && out.Version == ProtocolVersion, retryAfter, time.Now())
 	if err == nil && out.Upstream != nil {
 		// The upstream status and code are the only refusal details Core logs.
 		obslog.Ctx(ctx).Warn("e2b helper upstream refusal", "operation", q.Operation, "error_code", out.ErrorCode,

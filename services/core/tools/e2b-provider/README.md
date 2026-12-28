@@ -66,7 +66,7 @@ An E2B API response with status 429 or 503 is the error code `rate_limited`. The
 
 A refused Create records a settled `rejected` receipt and returns the creation-absence receipt, so Core receives `ErrCapacity` with the `Retry-After` and [retries under a fresh allocation](../../../../docs/sandbox-provider.md#operation-outcomes-and-retries). Any other refused operation keeps its unknown outcome.
 
-One cooldown per E2B API origin holds back every Provider in the Core process after a refusal. It lasts 2, 5, 10, 20 and then 30 seconds with ±20% jitter, or a longer `Retry-After`. When it ends one probe runs alone, and only an API answer reopens the origin. A Create during the cooldown returns `ErrCapacity` without a helper call, an observation is skipped, and other operations wait within their deadline. `kill`, `kill_compute` and `delete_snapshot` repeat a refused call up to four times; one still refused keeps the allocation's cleanup intent, and reconciliation retries it so a sandbox does not keep holding quota.
+One cooldown per E2B API origin holds back every Provider in the Core process after a refusal. It lasts 2, 5, 10, 20 and then 30 seconds with ±20% jitter, or a longer `Retry-After`. When it ends one probe runs alone, and only its answer reopens the origin; a refusal of any call meanwhile, including one admitted earlier, extends the cooldown and outranks that answer. A Create during the cooldown returns `ErrCapacity` without a helper call, an observation is skipped, and other operations wait within their deadline. `kill`, `kill_compute` and `delete_snapshot` repeat a refused call up to four times; one still refused keeps the allocation's cleanup intent, and reconciliation retries it so a sandbox does not keep holding quota.
 
 ## Observations
 
