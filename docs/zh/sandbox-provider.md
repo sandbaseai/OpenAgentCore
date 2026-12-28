@@ -1,7 +1,7 @@
 ---
 title: "沙箱提供商协议"
 source: docs/sandbox-provider.md
-source_hash: 215b9e83049c17c072d03e29193e6f47ff97ef644c4c74db915eb86ab09928fd
+source_hash: 31700499cec91900a8d7a7e9a82a7793a91311f7f8bf60661e38b5068b898ebe
 ---
 
 沙箱提供商协议连接 Core 与为 Core 管理的（`openai_hosted`）Environment 提供计算资源的 adapter，并由该 adapter 运行启动 Runtime daemon 的有界引导流程。本页面向 adapter 作者：说明提供商必须实现什么，以及可以依赖 Core 做什么。microsandbox、E2B 和 OpenSandbox 实现了该协议。
@@ -309,7 +309,7 @@ Core 在释放 allocation 和 placement 归属前，确认原始创建已结算�
 
 正在运行的计算资源没有保留期限，因此主机崩溃或重启后，其 allocation 原本会无限期保持归属。所属节点重新上线后，对于计算阶段为 `running` 且支持检查点的 allocation，只有同时满足以下条件时，`GetCompute` 对已持久化的精确 incarnation 返回 `ErrNotFound` 或已验证的 `stopped`、`crashed` 状态才会释放该 allocation：原始创建已结算，该 incarnation 有 native ID，未记录 capture、restore 或 rollback 意图，allocation 的 device 没有已认证的 Runtime 连接，且 Session 满足[冷替换](#cold-replacement-after-checkpoint-retention)条件。随后 Core 对该精确 incarnation 调用 `KillCompute`。只有其结果得到确认，才允许一次持有 Session 锁的提交：重新检查计算 revision 与上述条件，撤销 device，并释放 allocation 和 placement。Session、Environment、等待中的 input、原生 Session 身份和文件系统均保留，新 input 或实时文件访问按冷替换续接。
 
-若 Session 不满足冷替换条件（自带工作区存储、初始化未完成、Session 已终结，或缺少 `retained_native_history` 声明），同样的已确认丢失会按普通到期结束该 allocation：Core 请求清理（撤销 device，并使仍存活的 Environment 失败），对该精确 incarnation 调用 `KillCompute`，在其结果得到确认后释放 allocation。此后 reconciliation 不再观察该 allocation。
+若 Session 不满足冷替换条件（自带工作区存储、初始化未完成、Session 已终结，或缺少 `retained_native_history` 声明），已确认的缺失（`ErrNotFound`，而非 `stopped` 或 `crashed` 状态）会按普通到期结束该 allocation：Core 请求清理（撤销 device，并使仍存活的 Environment 失败），对该精确 incarnation 调用 `KillCompute`，在其结果得到确认后释放 allocation。此后 reconciliation 不再观察该 allocation。
 
 其他观察结果均保留归属及其诊断：`paused`、`running` 或未知原生状态、身份不匹配、超时或传输错误、未知创建、已记录的 restore，或存在 Runtime 实时连接。`KillCompute` 失败时不做任何修改，并发的归档、删除或计算阶段变更优先。节点离线时 Core 从不执行此操作，因为没有节点就无权停止计算资源。续接保留文件系统并使用已记录的原生 Session ID；Harness 恢复出错时执行失败，不创建另一个原生 Session。Core 不重放已中断或已完成的输入。[OpenAI 兼容性](../../contracts/agents-api/zh/index.md)记录已通过资格验证的续接场景，包括完成确认后立即崩溃。任意崩溃受损原生历史的完整性仍未通过资格验证；身份检查无法检测已截断但仍可解析的历史尾部。
 
