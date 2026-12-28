@@ -1,13 +1,18 @@
 """The version-pinned SDK boundary. No handwritten provider HTTP or envd RPC."""
 import base64
+import json
+import re
 import shlex
 
+import httpx
 from e2b import Sandbox
 from e2b.connection_config import ConnectionConfig
-from e2b.exceptions import AuthenticationException, SandboxException, ServiceBusyException
+from e2b.exceptions import AuthenticationException, RateLimitException, SandboxException, ServiceBusyException
+from e2b.retry import parse_retry_after
 from e2b.sandbox.commands.command_handle import CommandExitException
 from packaging.version import Version
 
+import e2b.api.client_sync as api_client_sync
 from e2b.api.client_sync import get_api_client
 from e2b.api.client.api.sandboxes import get_sandboxes_metrics
 from e2b.api.client.api.templates import get_v2_templates, get_templates_template_id
@@ -19,6 +24,95 @@ from e2b.api.client.types import UNSET
 from state import Failure
 
 from helper_contract_generated import SDK_VERSION, MAX_OUTPUT, MAX_COMMAND_INPUT
+
+MAX_RETRY_AFTER = 3600  # Core's bound on an honored Retry-After, in seconds
+UPSTREAM_CODE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+# The refusal in the latest E2B API response; empty after an accepted one.
+refusal = {}
+
+
+def upstream_code(content):
+    """The API's own error code when its JSON body names a short identifier."""
+    try:
+        body = json.loads(content[:4096])
+    except ValueError:
+        return ''
+    if not isinstance(body, dict):
+        return ''
+    error = body.get('error')
+    nested = error if isinstance(error, dict) else {}
+    for value in (body.get('code'), error, nested.get('code'), nested.get('type')):
+        if isinstance(value, str) and UPSTREAM_CODE.fullmatch(value):
+            return value
+    return ''
+
+
+class RefusalObserver(httpx.BaseTransport):
+    """Records the status, error code and Retry-After of an API refusal. The SDK
+    still receives and maps every response; the SDK exceptions keep neither the
+    error code nor Retry-After."""
+    def __init__(self, transport):
+        self.transport = transport
+
+    def handle_request(self, request):
+        response = self.transport.handle_request(request)
+        refusal.clear()
+        if response.status_code >= 400:
+            # Refusal bodies are small; reading caches them for the SDK.
+            code = upstream_code(response.read()) if response.status_code in (429, 503) else ''
+            retry_after = parse_retry_after(response.headers.get('Retry-After'))
+            refusal.update(status=response.status_code, code=code,
+                           retry_after=min(retry_after, MAX_RETRY_AFTER) if retry_after is not None else 0)
+        return response
+
+    def close(self):
+        # The wrapped transport belongs to the SDK's process-wide cache.
+        pass
+
+
+_sdk_transport = api_client_sync.get_transport
+
+
+def observed_transport(*args, **kwargs):
+    return RefusalObserver(_sdk_transport(*args, **kwargs))
+
+
+# Every control-plane client of the pinned SDK takes its transport here.
+api_client_sync.get_transport = observed_transport
+
+
+def refused_status(error):
+    """The HTTP status of the API refusal behind an SDK error, or None. An error
+    without a status, such as the SDK failing to parse a refusal body, takes the
+    status of the refusal that ended the latest response."""
+    if isinstance(error, ServiceBusyException):
+        return 503
+    if isinstance(error, AuthenticationException):
+        return 401
+    status = getattr(error, 'status_code', None) if isinstance(error, SandboxException) else None
+    if status is None:
+        status = refusal.get('status')
+    # The SDK reports some statuses as http.HTTPStatus members.
+    return int(status) if isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599 else None
+
+
+def rate_limited(error):
+    """An API refusal for rate limit (429) or capacity (503)."""
+    return isinstance(error, RateLimitException) or refused_status(error) in (429, 503)
+
+
+def upstream(error):
+    """The API refusal behind an SDK error as a wire Upstream, or None."""
+    status = refused_status(error)
+    if status is None:
+        return None
+    value = {'Status': status}
+    if refusal.get('status') == status:
+        if refusal['code']:
+            value['Code'] = refusal['code']
+        if refusal['retry_after']:
+            value['RetryAfterSeconds'] = refusal['retry_after']
+    return value
 
 
 def list_templates(config, remaining):
@@ -152,7 +246,8 @@ def definitely_rejected(error):
     # These SDK classes/statuses represent an explicit refused Create. Transport
     # failures and arbitrary 5xx responses can conceal a committed allocation.
     return (isinstance(error, (AuthenticationException, ServiceBusyException)) or
-            isinstance(error, SandboxException) and error.status_code in (400, 401, 403, 404, 422, 429))
+            isinstance(error, SandboxException) and error.status_code in (400, 401, 403, 404, 422, 429) or
+            rate_limited(error))
 
 
 def run(sandbox, command, remaining, user='runtime'):

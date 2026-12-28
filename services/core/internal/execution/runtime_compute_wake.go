@@ -190,7 +190,7 @@ func (w *Worker) waitRuntimeAwake(ctx context.Context, environment sessions.Envi
 					w.wakeScheduler()
 				}
 				next, err := w.ProvisionEnvironment(ctx, environment.TenantID, environment.ID, owner.ProviderKey)
-				if err != nil && next.ID == "" && !errors.Is(err, placement.ErrNodeUnavailable) && !errors.Is(err, placement.ErrNodesPreparing) && !errors.Is(err, deployment.ErrAllocationConflict) {
+				if err != nil && next.ID == "" && !errors.Is(err, placement.ErrNodeUnavailable) && !errors.Is(err, placement.ErrNodesPreparing) && !errors.Is(err, deployment.ErrAllocationConflict) && !errors.Is(err, sandbox.ErrCapacity) {
 					return err
 				}
 			}

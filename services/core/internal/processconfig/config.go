@@ -60,8 +60,10 @@ type Config struct {
 	// Harnesses is the sorted set of enabled Harnesses, the default included.
 	Harnesses           []string
 	WriteAuditRetention time.Duration
-	OAuthTrustedOrigins []string
-	RuntimeHistory      RuntimeHistory
+	// SandboxCapacityRetry is OAC_SANDBOX_CAPACITY_RETRY.
+	SandboxCapacityRetry time.Duration
+	OAuthTrustedOrigins  []string
+	RuntimeHistory       RuntimeHistory
 	// ProviderPaths locate adapter helpers under OAC_PROVIDER_ROOT and their
 	// private state under the Compose state mount.
 	ProviderPaths sandbox.ProcessPaths
@@ -141,6 +143,9 @@ func Load() (Config, error) {
 	if c.WriteAuditRetention, err = writeAuditRetention(); err != nil {
 		return Config{}, err
 	}
+	if c.SandboxCapacityRetry, err = sandboxCapacityRetry(); err != nil {
+		return Config{}, err
+	}
 	if c.OAuthTrustedOrigins, err = oauthTrustedOrigins(); err != nil {
 		return Config{}, err
 	}
@@ -175,6 +180,7 @@ func (c Config) Settings() []api.InstallationSetting {
 		setting("OAC_HARNESSES", c.Harnesses, builtin.Kinds(), []api.InstallationService{api.InstallationCore}),
 		setting("OAC_DEFAULT_HARNESS", c.DefaultHarness, defaultHarness, []api.InstallationService{api.InstallationCore}),
 		setting("OAC_WRITE_AUDIT_RETENTION", duration(c.WriteAuditRetention), duration(defaultWriteAuditRetention), []api.InstallationService{api.InstallationCore}),
+		setting("OAC_SANDBOX_CAPACITY_RETRY", duration(c.SandboxCapacityRetry), duration(execution.DefaultSandboxCapacityRetry), []api.InstallationService{api.InstallationCore}),
 		setting("OAC_OAUTH_TRUSTED_ORIGINS", origins, []string{}, []api.InstallationService{api.InstallationCore}),
 		sensitive("OAC_HISTORY_SETTINGS_FILE", c.RuntimeHistory.File != "", []api.InstallationService{api.InstallationCore}),
 	}
@@ -293,6 +299,20 @@ func writeAuditRetention() (time.Duration, error) {
 	duration, err := time.ParseDuration(value)
 	if err != nil || duration < time.Hour {
 		return 0, configError("OAC_WRITE_AUDIT_RETENTION must be a duration of at least 1h")
+	}
+	return duration, nil
+}
+
+// sandboxCapacityRetry reads OAC_SANDBOX_CAPACITY_RETRY. It ends before the
+// five-minute admission deadline of the input that waits for the Environment.
+func sandboxCapacityRetry() (time.Duration, error) {
+	value := os.Getenv("OAC_SANDBOX_CAPACITY_RETRY")
+	if value == "" {
+		return execution.DefaultSandboxCapacityRetry, nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration < 10*time.Second || duration > 4*time.Minute {
+		return 0, configError("OAC_SANDBOX_CAPACITY_RETRY must be a duration from 10s to 4m")
 	}
 	return duration, nil
 }

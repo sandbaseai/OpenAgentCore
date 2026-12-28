@@ -11,10 +11,12 @@ from helper_contract_generated import ERROR_CODES
 
 
 class Failure(Exception):
-    def __init__(self, code):
+    """A sanitized helper outcome; upstream is the E2B API refusal behind it."""
+    def __init__(self, code, upstream=None):
         if code not in ERROR_CODES or not code:
             raise ValueError('Unknown helper error code')
         self.code = code
+        self.upstream = upstream
 
 
 def fsync_directory(path):

@@ -11,7 +11,8 @@ from e2b import Sandbox, SandboxQuery, SandboxState
 from e2b.api.client.models.sandbox_metric import SandboxMetric
 from e2b.exceptions import AuthenticationException, FileNotFoundException, SandboxNotFoundException
 
-from sdk import connection_material, definitely_rejected, list_builds, list_templates, read_metrics, restore, run, sdk_options, validate_deployment, verify_team_template
+from sdk import (connection_material, definitely_rejected, list_builds, list_templates, rate_limited, read_metrics, restore, run,
+                 sdk_options, upstream, validate_deployment, verify_team_template)
 from state import Failure, Receipt, private_root, read_receipt
 from helper_contract_generated import (PROTOCOL_VERSION, OPERATIONS, REQUEST_FIELDS, REFERENCE_FIELDS,
     MAX_CREDENTIAL_REFERENCES, MANAGED_BOOTSTRAP_FIELDS, MANAGED_BOOTSTRAP_REQUIRED_FIELDS, RUNTIME_BOOTSTRAP_VERSION)
@@ -77,6 +78,18 @@ def observed(cloud, point):
                     DiskUsed=metric.disk_used if disk_known else None, DiskTotal=metric.disk_total if disk_known else None)
     except Exception:
         return {'Status': 'unavailable'}
+
+
+def classified(error):
+    """The wire code and upstream refusal of an unexpected SDK error."""
+    return ('rate_limited' if rate_limited(error) else 'unconfirmed'), upstream(error)
+
+
+def failed(code, refusal=None, **fields):
+    result = dict(Version=PROTOCOL_VERSION, ErrorCode=code, **fields)
+    if refusal is not None:
+        result['Upstream'] = refusal
+    return result
 
 
 class Provider:
@@ -240,7 +253,8 @@ class Provider:
         except Exception as error:
             if definitely_rejected(error):
                 self.receipt.save(status='rejected', settled=True)
-            raise Failure('unconfirmed') from None
+            # A refusal for rate limit or capacity is also a definite rejection.
+            raise Failure('rate_limited' if rate_limited(error) else 'unconfirmed', upstream(error)) from None
         self.receipt.save(status='created', ids=[cloud.sandbox_id], connection=connection_material(cloud))
         # A create response must not steer envd traffic to an unrelated host.
         self.check_domain(cloud.sandbox_domain)
@@ -555,12 +569,12 @@ class Provider:
                 verify_team_template(self.config, self.remaining)
                 build = validate_deployment(self.config, self.remaining)
                 return {'Version': PROTOCOL_VERSION, 'DeploymentValid': True, 'TemplateBuild': build, 'ErrorCode': ''}
-            except AuthenticationException:
-                return {'Version': PROTOCOL_VERSION, 'ErrorCode': 'unauthorized'}
+            except AuthenticationException as error:
+                return failed('unauthorized', upstream(error))
             except Failure as error:
-                return {'Version': PROTOCOL_VERSION, 'ErrorCode': error.code}
-            except Exception:
-                return {'Version': PROTOCOL_VERSION, 'ErrorCode': 'unconfirmed'}
+                return failed(error.code, error.upstream)
+            except Exception as error:
+                return failed(*classified(error))
         with Receipt(self.q, self.remaining) as self.receipt:
             try:
                 operation = self.q['Operation']
@@ -586,12 +600,12 @@ class Provider:
                 return {'Version': PROTOCOL_VERSION, 'Info': self.info(cloud, absent=cloud is None), 'ErrorCode': ''}
             except Failure as error:
                 if self.q['Operation'] in COMPUTE_OPERATIONS:
-                    return {'Version': PROTOCOL_VERSION, 'ErrorCode': error.code}
+                    return failed(error.code, error.upstream)
                 info = self.info()
                 if error.code == 'not_found':
                     info = dict(self.reference, ProviderID='', State='absent', BootstrapComplete=False, CreateSettled=False)
-                return {'Version': PROTOCOL_VERSION, 'Info': info, 'ErrorCode': error.code}
-            except Exception:
+                return failed(error.code, error.upstream, Info=info)
+            except Exception as error:
                 if self.q['Operation'] in COMPUTE_OPERATIONS:
-                    return {'Version': PROTOCOL_VERSION, 'ErrorCode': 'unconfirmed'}
-                return {'Version': PROTOCOL_VERSION, 'Info': self.info(), 'ErrorCode': 'unconfirmed'}
+                    return failed(*classified(error))
+                return failed(*classified(error), Info=self.info())
