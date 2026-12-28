@@ -36,6 +36,6 @@ func (t *resetEnvironmentTx) RequestCleanup(current deployment.Allocation) error
 	if err := t.cleanupTx.RevokeDevice(current); err != nil {
 		return err
 	}
-	_, err := t.cleanupTx.RequestCleanup(current)
+	_, err := t.cleanupTx.RequestCleanup(current, false)
 	return err
 }

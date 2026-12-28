@@ -233,7 +233,7 @@ func (f *fakeCleanupTx) RevokeDevice(current Allocation) error {
 	return f.revokeDevice(current)
 }
 
-func (f *fakeCleanupTx) RequestCleanup(current Allocation) (Allocation, error) {
+func (f *fakeCleanupTx) RequestCleanup(current Allocation, _ bool) (Allocation, error) {
 	if f.requestCleanup == nil {
 		unexpected(f.t, "RequestCleanup")
 	}

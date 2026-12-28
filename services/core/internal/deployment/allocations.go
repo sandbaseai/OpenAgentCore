@@ -296,7 +296,9 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 		if err != nil {
 			return err
 		}
-		pending, err := tx.RequestCleanup(current)
+		// A deferred Create leaves even an unattached standalone Environment
+		// preparing for its next allocation.
+		pending, err := tx.RequestCleanup(current, evidence == creationDeferred && !revoked.Expired)
 		if err != nil || evidence == cleanupRequested || evidence == idleRelease || evidence == startDeadline {
 			result = pending
 			return err

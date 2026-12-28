@@ -79,7 +79,7 @@ class DiscoveryTest(unittest.TestCase):
         with self.assertRaises(Failure) as failure:
             list_builds(self.config, lambda: 5)
         self.assertEqual(failure.exception.code, 'unconfirmed')
-        get.return_value = SimpleNamespace(status_code=503, parsed=None)
+        get.return_value = SimpleNamespace(status_code=500, parsed=None)
         with self.assertRaises(Failure) as failure:
             list_builds(self.config, lambda: 5)
         self.assertEqual(failure.exception.code, 'unconfirmed')

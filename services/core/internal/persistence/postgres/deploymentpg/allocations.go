@@ -460,11 +460,12 @@ func (t *cleanupTx) RevokeDevice(current deployment.Allocation) error {
 }
 
 // RequestCleanup is the one commit that removes an allocation's compute, so it
-// is also where an unattached standalone Environment ends.
-func (t *cleanupTx) RequestCleanup(current deployment.Allocation) (deployment.Allocation, error) {
+// is also where an unattached standalone Environment ends, unless it waits for
+// a later Create.
+func (t *cleanupTx) RequestCleanup(current deployment.Allocation, environmentWaits bool) (deployment.Allocation, error) {
 	requested, err := t.change(current, t.q.RequestRuntimeCleanup)
-	if err != nil {
-		return deployment.Allocation{}, err
+	if err != nil || environmentWaits {
+		return requested, err
 	}
 	return requested, t.q.EndUnattachedStandaloneEnvironment(t.ctx, t.environment)
 }

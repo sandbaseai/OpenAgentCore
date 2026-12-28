@@ -173,7 +173,9 @@ type AllocationCleanupTx interface {
 	// RevokeDevice revokes the allocation's device.
 	RevokeDevice(current Allocation) error
 	// RequestCleanup records that the allocation's resources await cleanup.
-	RequestCleanup(current Allocation) (Allocation, error)
+	// Unless environmentWaits, an unattached standalone Environment ends with
+	// it; a waiting Environment stays for a later Create.
+	RequestCleanup(current Allocation, environmentWaits bool) (Allocation, error)
 }
 
 // SessionArchiveTx is one Session-locked archive of the Session's hosted

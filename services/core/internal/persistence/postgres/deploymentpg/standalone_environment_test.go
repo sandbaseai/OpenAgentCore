@@ -318,3 +318,27 @@ func TestDetachWhileComputeIsBeingRemovedExpiresTheEnvironment(t *testing.T) {
 		t.Fatal("the Environment kept its removed compute", status)
 	}
 }
+
+// A capacity-deferred Create releases its allocation but leaves an unattached
+// Environment preparing, so a later Create can place it.
+func TestDeferredCreationKeepsAnUnattachedEnvironmentPreparing(t *testing.T) {
+	f := newFixture(t)
+	changes, _ := f.execution(t)
+	installation, _ := f.initialize(t, changes, setupE2BSelection())
+	key := standaloneEnvironment(t, f)
+	owner, err := changes.ReserveAllocation(t.Context(), key, installation, credentialHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := environmentStatus(t, f, key)
+	released, err := changes.DeferAbsentCreation(t.Context(), owner)
+	if err != nil || released.State != "released" {
+		t.Fatal("deferred Create not released", released, err)
+	}
+	if status := environmentStatus(t, f, key); status != before || status == "expired" {
+		t.Fatal("deferred Create ended the unattached Environment", before, status)
+	}
+	if _, err := changes.ReserveAllocation(t.Context(), key, installation, credentialHash()); err != nil {
+		t.Fatal("deferred Environment cannot take a fresh allocation", err)
+	}
+}
