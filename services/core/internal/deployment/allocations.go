@@ -212,6 +212,16 @@ func (e *ExecutionOperations) ReleaseUnstarted(ctx context.Context, owner Alloca
 // can leave it pending or failed forever and nothing else ends the allocation.
 const ComputeStartDeadline = 10 * time.Minute
 
+// EndAbsentCompute requests cleanup of the owner's settled running incarnation
+// after its owning node confirmed it absent, when its Session cannot continue
+// on new compute. It rechecks the compute revision and that ineligibility under
+// the Session lock, revokes the device and fails a live Environment as at
+// ordinary expiry; an eligible Session is ErrAllocationConflict and changes
+// nothing. The caller releases the allocation after confirmed cleanup.
+func (e *ExecutionOperations) EndAbsentCompute(ctx context.Context, owner Allocation) (Allocation, error) {
+	return e.cleanup(ctx, owner, computeAbsent)
+}
+
 // cleanupEvidence is the provider proof a cleanup commit consumes.
 type cleanupEvidence int
 
@@ -223,6 +233,7 @@ const (
 	computeLost
 	idleRelease
 	startDeadline
+	computeAbsent
 )
 
 func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evidence cleanupEvidence) (Allocation, error) {
@@ -230,10 +241,10 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 	if err != nil {
 		return Allocation{}, err
 	}
-	lost := evidence == computeLost
+	lost := evidence == computeLost || evidence == computeAbsent
 	var result Allocation
 	err = e.storage.WithAllocationCleanup(ctx, key, func(tx AllocationCleanupTx) error {
-		current, err := checkAllocation(tx, owner, lost)
+		current, err := checkAllocation(tx, owner, evidence == computeLost)
 		if err != nil {
 			return err
 		}
@@ -280,7 +291,7 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 			// Explicit archive/reset makes this locked eligibility check false.
 			// Without a Session there is nothing to settle: the cleanup request
 			// itself ends a standalone Environment.
-			if !retain && lost && revoked.AttachedSessionID != "" {
+			if !retain && evidence == computeLost && revoked.AttachedSessionID != "" || retain && evidence == computeAbsent {
 				return ErrAllocationConflict
 			}
 			// A standalone Environment fails only at the start deadline; its other
@@ -299,7 +310,7 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 		// A deferred Create leaves even an unattached standalone Environment
 		// preparing for its next allocation.
 		pending, err := tx.RequestCleanup(current, evidence == creationDeferred && !revoked.Expired)
-		if err != nil || evidence == cleanupRequested || evidence == idleRelease || evidence == startDeadline {
+		if err != nil || evidence == cleanupRequested || evidence == idleRelease || evidence == startDeadline || evidence == computeAbsent {
 			result = pending
 			return err
 		}

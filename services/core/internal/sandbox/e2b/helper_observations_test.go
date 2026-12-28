@@ -141,3 +141,42 @@ func TestHelperCallCancellationDoesNotAnnounceChildCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestHelperUpstreamFilterAcceptsOnlyOneBoundedStatus(t *testing.T) {
+	valid := `{"event":"e2b_helper_upstream","status":404}`
+	if got := parseUpstreamStatus([]byte("noise\n" + valid + "\n")); got != 404 {
+		t.Fatal("status not parsed", got)
+	}
+	for _, bad := range []string{strings.Replace(valid, "404", "200", 1), strings.Replace(valid, "404", "600", 1), strings.Replace(valid, "404", "\"404\"", 1),
+		strings.Replace(valid, "404", "404.5", 1), strings.TrimSuffix(valid, "}") + `,"body":"SECRET"}`, valid + "\n" + valid, `{"event":"e2b_helper_upstream"}`} {
+		if got := parseUpstreamStatus([]byte(bad)); got != nil {
+			t.Fatal("unsafe upstream status accepted", bad, got)
+		}
+	}
+}
+
+func TestHelperCallLogsErrorCodeAndUpstreamStatus(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(obslog.NewContextHandler(slog.NewJSONHandler(&logs, nil))))
+	defer slog.SetDefault(previous)
+	binary := filepath.Join(t.TempDir(), "helper")
+	script := "#!/bin/sh\nprintf '%s\\n' '{\"event\":\"e2b_helper_upstream\",\"status\":404}' 'SECRET Sandbox sbx-1 not found' >&2\nprintf '%s' '{\"Version\":" + strconv.Itoa(ProtocolVersion) + ",\"ErrorCode\":\"not_found\"}'\n"
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&ProcessCaller{}).Call(t.Context(), Request{Version: ProtocolVersion, Operation: "list_templates", Config: Config{Binary: binary}, Deadline: time.Now().Add(time.Minute)})
+	if err != nil || got.ErrorCode != "not_found" {
+		t.Fatal(got, err)
+	}
+	var row map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &row); err != nil {
+		t.Fatal(err, logs.String())
+	}
+	if row["msg"] != "e2b helper call" || row["status"] != "error" || row["error_code"] != "not_found" || row["upstream_status"] != float64(404) {
+		t.Fatal(row)
+	}
+	if strings.Contains(logs.String(), "SECRET") {
+		t.Fatal("raw stderr leaked")
+	}
+}

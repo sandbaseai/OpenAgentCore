@@ -130,3 +130,33 @@ class HelperTimingTest(unittest.TestCase):
         self.assertGreaterEqual(rows[-2]['duration_us'], 15000)
         self.assertEqual(rows[-2]['stage'], 'helper_response_serialize')
         self.assertEqual(rows[-1]['stage'], 'helper_stdout_write')
+
+    def test_upstream_status_is_one_bounded_integer(self):
+        from http import HTTPStatus
+        from e2b.exceptions import AuthenticationException, SandboxException
+        import state
+
+        def failing(error):
+            def execute():
+                state.record_upstream(error)
+                raise RuntimeError('SECRET SDK body')
+            return execute
+        for error, expected in [(SandboxException('SECRET', status_code=404), 404), (AuthenticationException('SECRET'), 401),
+                                (TimeoutError('SECRET'), None), (200, None),
+                                (SimpleNamespace(status_code=HTTPStatus(429)), 429), (True, None)]:
+            with self.subTest(expected=expected):
+                with patch('main.Provider') as provider:
+                    provider.return_value.execute.side_effect = failing(error)
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with patch('main.sys.stdin', SimpleNamespace(buffer=io.BytesIO(b'{}'))), \
+                            patch('main.sys.stdout', stdout), patch('main.sys.stderr', stderr), \
+                            patch('main.sys.argv', ['helper']), patch.dict('main.os.environ', {}, clear=True), \
+                            patch('main.os.umask'), patch('main.logging.disable'), \
+                            patch('main.importlib.metadata.version', return_value=main.SDK_VERSION):
+                        main.main()
+                rows = [json.loads(line) for line in stderr.getvalue().splitlines()]
+                upstream = [row for row in rows if row['event'] == 'e2b_helper_upstream']
+                self.assertEqual(upstream, [] if expected is None else [{'event': 'e2b_helper_upstream', 'status': expected}])
+                self.assertNotIn('SECRET', stderr.getvalue())
+                self.assertEqual(json.loads(stdout.getvalue())['ErrorCode'], 'unconfirmed')
+                self.assertIsNone(state.upstream_status())
