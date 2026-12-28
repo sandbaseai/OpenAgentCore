@@ -28,6 +28,8 @@ from helper_contract_generated import SDK_VERSION, MAX_OUTPUT, MAX_COMMAND_INPUT
 MAX_RETRY_AFTER = 3600  # Core's bound on an honored Retry-After, in seconds
 # The refusal in the latest E2B API response; empty after an accepted one.
 refusal = {}
+# One helper process serves one request. Local receipt decisions never set this.
+api_answered = False
 
 
 def upstream_code(content):
@@ -65,7 +67,9 @@ class RefusalObserver(httpx.BaseTransport):
         self.transport = transport
 
     def handle_request(self, request):
+        global api_answered
         response = self.transport.handle_request(request)
+        api_answered = response.status_code not in (429, 503)
         refusal.clear()
         if response.status_code >= 400:
             # Refusal bodies are small; reading caches them for the SDK.

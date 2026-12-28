@@ -210,3 +210,50 @@ func (e *ExecutionOperations) SettleFailedPlacement(ctx context.Context, key All
 	})
 	return released && err == nil, err
 }
+
+// ExpireDeferredDirectCreation settles a refused direct Create when local
+// preparation prevented the last retry. It cannot end a new allocation or
+// cross a deployment change, reset or public deletion.
+func (e *ExecutionOperations) ExpireDeferredDirectCreation(ctx context.Context, key AllocationKey, installation, expiredID string) (bool, error) {
+	key, err := key.parse()
+	if err != nil {
+		return false, err
+	}
+	if expiredID == "" || installation == "" {
+		return false, ErrInvalidInput
+	}
+	failed := false
+	err = e.storage.WithReservation(ctx, key, func(locked sessions.LockedSession, tx ReservationTx) error {
+		if locked.Deleted {
+			return nil
+		}
+		d, err := tx.LockDeployment()
+		if err != nil {
+			return err
+		}
+		if d.Mode != string(sandbox.DeploymentDirect) || d.Resetting || d.Generation == 0 || d.InstallationID != installation {
+			return nil
+		}
+		current, found, err := tx.FindAllocation()
+		if err != nil || !found {
+			return err
+		}
+		if current.Key() != key || current.ID != expiredID || current.NodeID != "" || current.ProviderKey != installation ||
+			current.DeploymentGeneration != d.Generation || current.Ended || current.Expired || !current.CapacityDeferred() {
+			return nil
+		}
+		environment, err := tx.LoadEnvironment(ctx)
+		if err != nil {
+			return err
+		}
+		if environment.Status == "failed" || environment.Status == "expired" {
+			return nil
+		}
+		if err := sessions.FailEnvironment(ctx, tx, environment, sessions.CapacityFailureReason, nil); err != nil {
+			return err
+		}
+		failed = true
+		return nil
+	})
+	return failed && err == nil, err
+}

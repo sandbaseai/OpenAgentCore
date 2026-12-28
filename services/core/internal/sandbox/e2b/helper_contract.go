@@ -93,6 +93,8 @@ type Response struct {
 	Templates       []TemplateSummary `json:",omitempty"`
 	Builds          []ReadyBuild      `json:",omitempty"`
 	Observation     *Observation      `json:",omitempty"`
+	// APIAnswered requires a non-capacity HTTP response from the control plane.
+	APIAnswered bool `json:",omitempty"`
 	// Upstream accompanies an error caused by an E2B API refusal.
 	Upstream *Upstream `json:",omitempty"`
 }

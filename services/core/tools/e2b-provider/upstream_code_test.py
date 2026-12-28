@@ -25,3 +25,11 @@ class UpstreamCodeTest(unittest.TestCase):
                          'sandbox_capacity_unavailable')
         self.assertEqual(sdk.upstream_code(b'{"error_code":"sandbox_no_compatible_node"}'),
                          'sandbox_no_compatible_node')
+
+    def test_only_control_plane_responses_confirm_recovery(self):
+        with patch.object(sdk, 'api_answered', False), patch.dict(sdk.refusal, clear=True):
+            for status in (429, 503, 200, 404):
+                transport = sdk.RefusalObserver(httpx.MockTransport(
+                    lambda request: httpx.Response(status, json={})))
+                transport.handle_request(httpx.Request('GET', 'https://example.invalid'))
+                self.assertEqual(sdk.api_answered, status not in (429, 503))

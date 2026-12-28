@@ -272,6 +272,28 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 	}
 	key := deployment.AllocationKey{TenantID: tenant, EnvironmentID: environment}
 	existing, lookupErr := r.reader.EnvironmentAllocation(ctx, key)
+
+	// Local preparation can consume the retry budget before another
+	// Create reaches the Provider. Never settle an allocated attempt here.
+	if lookupErr == nil && existing.CapacityDeferred() && existing.NodeID == "" && r.nodeID == "" {
+		defer func() {
+			if resultErr == nil || result.ID != "" {
+				return
+			}
+
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			expiredID := r.expiredCapacityID(cleanup, key, resultErr)
+			if expiredID == "" || expiredID != existing.ID {
+				return
+			}
+			failed, err := r.deployment.ExpireDeferredDirectCreation(cleanup, key, providerKey, expiredID)
+			if failed {
+				delete(r.deferred, environment)
+			}
+			resultErr = errors.Join(resultErr, err)
+		}()
+	}
 	if errors.Is(lookupErr, deployment.ErrNotFound) || (lookupErr == nil && existing.State == "released") {
 		if r.config.Generation == 0 {
 			return deployment.Allocation{}, ErrExecutionUnavailable

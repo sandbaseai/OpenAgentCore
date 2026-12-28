@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 
+import sdk
 from provider import Provider
 from helper_contract_generated import (SDK_VERSION, PROTOCOL_VERSION, MAX_REQUEST, MAX_RESPONSE,
                                        RESPONSE_FIELDS, ERROR_CODES)
@@ -44,6 +45,7 @@ def helper_upstream():
 
 
 def main():
+    sdk.api_answered = False
     logging.disable(logging.CRITICAL)
     os.umask(0o077)
     upstream_status(reset=True)
@@ -88,6 +90,8 @@ def main():
         if not startup_recorded:
             helper_stage('helper_startup', _HELPER_STARTED, False)
         helper_upstream()
+    if sdk.api_answered and isinstance(result, dict):
+        result['APIAnswered'] = True
     serialization_started = time.monotonic_ns()
     serialized = False
     try:

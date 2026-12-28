@@ -167,7 +167,7 @@ func (p *Provider) gatedCall(ctx context.Context, q Request, wait bool) (Respons
 	if limited && out.Upstream != nil {
 		retryAfter = time.Duration(out.Upstream.RetryAfterSeconds) * time.Second
 	}
-	cooldown := gate.settle(ticket, limited, err == nil && out.Version == ProtocolVersion, retryAfter, time.Now())
+	cooldown := gate.settle(ticket, limited, err == nil && out.Version == ProtocolVersion && out.APIAnswered, retryAfter, time.Now())
 	if err == nil && out.Upstream != nil {
 		// The upstream status and code are the only refusal details Core logs.
 		obslog.Ctx(ctx).Warn("e2b helper upstream refusal", "operation", q.Operation, "error_code", out.ErrorCode,
