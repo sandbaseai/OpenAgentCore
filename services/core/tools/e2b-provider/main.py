@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 
+import sdk
 from provider import Provider
 from helper_contract_generated import (SDK_VERSION, PROTOCOL_VERSION, MAX_REQUEST, MAX_RESPONSE,
                                        RESPONSE_FIELDS, ERROR_CODES)
@@ -19,6 +20,7 @@ def valid_response(result):
 
 
 def main():
+    sdk.api_answered = False
     logging.disable(logging.CRITICAL)
     os.umask(0o077)
     # Private SDK routing selectors may otherwise override the official cloud.
@@ -46,6 +48,8 @@ def main():
         result = {'Version': PROTOCOL_VERSION, 'ErrorCode': error.code}
     except BaseException:
         result = {'Version': PROTOCOL_VERSION, 'ErrorCode': 'unconfirmed'}
+    if sdk.api_answered and isinstance(result, dict):
+        result['APIAnswered'] = True
     output = json.dumps(result) + '\n'
     if not valid_response(result) or len(output.encode('utf-8')) > MAX_RESPONSE:
         output = json.dumps({'Version': PROTOCOL_VERSION, 'ErrorCode': 'unconfirmed'}) + '\n'

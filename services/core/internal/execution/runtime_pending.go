@@ -36,7 +36,10 @@ func (r *runtimeLifecycle) provisionPending(ctx context.Context) error {
 			if ownership := r.lease.CheckOwnership(ctx); ownership != nil {
 				return ownership
 			}
-			log.Ctx(ctx).Warn("managed Runtime bootstrap incomplete", "environment_id", environment.ID)
+			// A capacity refusal was logged where it was scheduled.
+			if !errors.Is(err, sandbox.ErrCapacity) {
+				log.Ctx(ctx).Warn("managed Runtime bootstrap incomplete", "environment_id", environment.ID)
+			}
 		}
 	}
 	return nil

@@ -99,10 +99,13 @@ The `response` frame carries `id` and `connection_id`. A successful response car
 | --- | --- |
 | `invalid`, `ownership`, `exists`, `not_found` | `ErrInvalid`, `ErrOwnership`, `ErrExists`, `ErrNotFound` |
 | `command_unconfirmed` | `ErrCommandUnconfirmed` |
+| `capacity` / `capacity:<ns>` | `ErrCapacity` for `create` only. The optional delay is `CapacityError.RetryAfter` in nanoseconds. |
 | `checkpoint_unusable` | `ErrCheckpointUnusable`, a `resume` outcome |
 | `observation_unavailable`, `runtime_not_running` | The observation outcomes |
 | `unsupported` | The operation is declared unsupported; see below |
 | `unconfirmed`, or any other value | The outcome is unknown |
+
+A capacity refusal requires an exact-reference `info` with `State="absent"`, `CreateSettled=true`, no provider ID and no completed bootstrap. No other result may accompany it. Use `capacity` for zero delay. Otherwise encode the delay in canonical decimal digits from 1 through 9223372036854775807, without a sign or leading zeros. Invalid delay or receipt data leaves the outcome unconfirmed. Older peers treat unknown error codes as unconfirmed.
 
 A failed response carries no result, except an `info` that is an exact-reference `CreateSettled` receipt: a confirmed native Create that failed a later check can still prove that the attempt settled. A timeout, a lost response or a disconnect is unavailable or uncertain, never evidence of absence, and Core never replays a mutation after one; it observes the original operation instead. The [Sandbox Provider protocol](../../docs/sandbox-provider.md#operation-outcomes-and-retries) defines each outcome.
 

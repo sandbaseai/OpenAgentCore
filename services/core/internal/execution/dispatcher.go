@@ -54,6 +54,9 @@ type Dispatcher struct {
 	// MaxConcurrentExecutions bounds work admitted by this Core execution owner.
 	// Zero uses DefaultExecutionConcurrency. It is independent of sandbox capacity.
 	MaxConcurrentExecutions int
+	// SandboxCapacityRetry is how long an Environment retries a Create its
+	// Provider refuses for capacity. Zero uses DefaultSandboxCapacityRetry.
+	SandboxCapacityRetry time.Duration
 }
 
 // Credentials opens the bearer token of a Session's frozen MCP credential

@@ -70,6 +70,10 @@ type runtimeLifecycle struct {
 	hintDestination func(string)
 	placementWake   chan<- struct{}
 	scheduleWake    chan<- struct{}
+	// capacityRetry is Dispatcher.SandboxCapacityRetry; deferred holds the
+	// capacity-refused Environments and is used only under gate.
+	capacityRetry time.Duration
+	deferred      map[string]capacityDeferral
 }
 
 func newRuntimeManager(owner Owner, deployments *deployment.Service, deploymentReader deployment.Reader, sessionReader sessions.Reader, registry *runtimegateway.Registry, config *RuntimeProvider) (*runtimeManager, error) {
@@ -188,6 +192,9 @@ func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, p
 	if providerKey != r.config.InstallationID {
 		return deployment.Allocation{}, sandbox.ErrInvalid
 	}
+	if wait := r.capacityWait(environment, time.Now()); wait > 0 {
+		return deployment.Allocation{}, &sandbox.CapacityError{RetryAfter: wait}
+	}
 
 	if r.nodeID != "" {
 		key := deployment.AllocationKey{TenantID: tenant, EnvironmentID: environment}
@@ -209,7 +216,11 @@ func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, p
 				}
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
-				resultErr = errors.Join(resultErr, r.deployment.ReleaseFailedPlacement(cleanup, key, expected))
+				released, releaseErr := r.deployment.SettleFailedPlacement(cleanup, key, expected, r.expiredCapacityID(cleanup, key))
+				if released {
+					delete(r.deferred, environment)
+				}
+				resultErr = errors.Join(resultErr, releaseErr)
 			}()
 		}
 	}
@@ -220,6 +231,28 @@ func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, p
 	placement, err := parseEnvironmentPlacement(environmentValue.Configuration)
 	if err != nil || placement.Type != "openai_hosted" {
 		return deployment.Allocation{}, sandbox.ErrInvalid
+	}
+
+	// Local preparation can consume the retry budget before another
+	// Create reaches the Provider. Never settle an allocated attempt here.
+	if r.nodeID == "" && r.config.Mode == string(sandbox.DeploymentDirect) {
+		defer func() {
+			if resultErr == nil || result.ID != "" {
+				return
+			}
+			key := deployment.AllocationKey{TenantID: tenant, EnvironmentID: environment}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			expiredID := r.expiredCapacityID(cleanup, key)
+			if expiredID == "" {
+				return
+			}
+			failed, err := r.deployment.ExpireDeferredDirectCreation(cleanup, key, providerKey, expiredID)
+			if failed {
+				delete(r.deferred, environment)
+			}
+			resultErr = errors.Join(resultErr, err)
+		}()
 	}
 	spec, err := r.workspaceSpecification(ctx, deployment.AllocationKey{TenantID: tenant, EnvironmentID: environment}, "")
 	if err != nil {
@@ -280,7 +313,12 @@ func (r *runtimeLifecycle) provision(ctx context.Context, tenant, environment, p
 		SuspendControl: sandbox.SupportsCheckpoint(provider.ProviderOperations()),
 	})
 	logComputeStep(ctx, owner, "create", started, err)
-	if info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent" {
+	absent := info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent"
+	if errors.Is(err, sandbox.ErrCapacity) {
+		return r.settleCapacity(ctx, owner, info, err)
+	}
+	delete(r.deferred, environment)
+	if absent {
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		released, releaseErr := r.deployment.ReleaseAbsentCreation(record, owner)
 		cancel()

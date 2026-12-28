@@ -142,14 +142,22 @@ func (e *ExecutionOperations) eligibleNodes(d placement.Deployment, nodes []plac
 // ReleaseFailedPlacement yields a failed preparation attempt without touching
 // filesystem identity or an allocation that already owns compute.
 func (e *ExecutionOperations) ReleaseFailedPlacement(ctx context.Context, key AllocationKey, expected placement.Reserved) error {
+	_, err := e.SettleFailedPlacement(ctx, key, expected, "")
+	return err
+}
+
+// SettleFailedPlacement expires only the exact deferred allocation whose
+// retry window elapsed. A late failure cannot terminate a newer reservation.
+func (e *ExecutionOperations) SettleFailedPlacement(ctx context.Context, key AllocationKey, expected placement.Reserved, expiredID string) (bool, error) {
 	key, err := key.parse()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if expected.NodeID == "" || expected.Generation == 0 {
-		return sandbox.ErrInvalid
+		return false, sandbox.ErrInvalid
 	}
-	return e.storage.WithReservation(ctx, key, func(_ sessions.LockedSession, tx ReservationTx) error {
+	released := false
+	err = e.storage.WithReservation(ctx, key, func(_ sessions.LockedSession, tx ReservationTx) error {
 		if _, err := tx.LockDeployment(); err != nil {
 			return err
 		}
@@ -167,6 +175,73 @@ func (e *ExecutionOperations) ReleaseFailedPlacement(ctx context.Context, key Al
 		if reserved.Released || reserved.NodeID != expected.NodeID || reserved.Generation != expected.Generation {
 			return nil
 		}
+		// A transient preparation failure must not orphan a deferred
+		// Create. Without a reservation, the placement scan sees a released
+		// allocation with no initialized workspace and cannot retry it.
+		if found && existing.CapacityDeferred() && !existing.SessionDeleted && !existing.Expired &&
+			existing.NodeID == reserved.NodeID && existing.DeploymentGeneration == reserved.Generation {
+			environment, err := tx.LoadEnvironment(ctx)
+			if err != nil {
+				return err
+			}
+			if environment.Status != "failed" && environment.Status != "expired" {
+				if expiredID == "" || existing.ID != expiredID {
+					return nil
+				}
+				if err := sessions.FailEnvironment(ctx, tx, environment, sessions.CapacityFailureReason, nil); err != nil {
+					return err
+				}
+			}
+		}
+		released = true
 		return tx.ReleaseFailedPlacement(expected)
 	})
+	return released && err == nil, err
+}
+
+// ExpireDeferredDirectCreation settles a refused direct Create when local
+// preparation prevented the last retry. It cannot end a new allocation or
+// cross a deployment change, reset or public deletion.
+func (e *ExecutionOperations) ExpireDeferredDirectCreation(ctx context.Context, key AllocationKey, installation, expiredID string) (bool, error) {
+	key, err := key.parse()
+	if err != nil {
+		return false, err
+	}
+	if expiredID == "" || installation == "" {
+		return false, ErrInvalidInput
+	}
+	failed := false
+	err = e.storage.WithReservation(ctx, key, func(locked sessions.LockedSession, tx ReservationTx) error {
+		if locked.Deleted {
+			return nil
+		}
+		d, err := tx.LockDeployment()
+		if err != nil {
+			return err
+		}
+		if d.Mode != string(sandbox.DeploymentDirect) || d.Resetting || d.Generation == 0 || d.InstallationID != installation {
+			return nil
+		}
+		current, found, err := tx.FindAllocation()
+		if err != nil || !found {
+			return err
+		}
+		if current.Key() != key || current.ID != expiredID || current.NodeID != "" || current.ProviderKey != installation ||
+			current.DeploymentGeneration != d.Generation || current.SessionDeleted || current.Expired || !current.CapacityDeferred() {
+			return nil
+		}
+		environment, err := tx.LoadEnvironment(ctx)
+		if err != nil {
+			return err
+		}
+		if environment.Status == "failed" || environment.Status == "expired" {
+			return nil
+		}
+		if err := sessions.FailEnvironment(ctx, tx, environment, sessions.CapacityFailureReason, nil); err != nil {
+			return err
+		}
+		failed = true
+		return nil
+	})
+	return failed && err == nil, err
 }

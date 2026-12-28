@@ -79,6 +79,7 @@ type AllocationCleanupStorage interface {
 // ReservationTx is one Session-locked allocation reservation. The Session is
 // the owner of the Environment the transaction was opened for.
 type ReservationTx interface {
+	sessions.EnvironmentFailureTx
 	sessions.EnvironmentDeviceTx
 	// LoadEnvironment reads the Session's Environment.
 	LoadEnvironment(ctx context.Context) (sessions.Environment, error)
@@ -92,7 +93,8 @@ type ReservationTx interface {
 	LoadReserved() (placement.Reserved, error)
 	// InsertAllocation stores the allocation of the Session's Environment.
 	InsertAllocation(allocation NewAllocation) (Allocation, error)
-	// CanReplaceAllocation verifies retained storage and settled, revoked prior ownership.
+	// CanReplaceAllocation verifies settled, revoked prior ownership and either
+	// retained storage or an Environment that never connected to compute.
 	CanReplaceAllocation() (bool, error)
 	// LoadGenerationSpecification reads immutable storage requirements for placement.
 	LoadGenerationSpecification(generation uint64) (GenerationSpecification, error)
@@ -144,8 +146,9 @@ type AllocationTx interface {
 	// SettleCreation records that the original Create can no longer change
 	// resources.
 	SettleCreation(current Allocation) (Allocation, error)
-	// Release releases the allocation and its node placement.
-	Release(current Allocation) (Allocation, error)
+	// Release frees the allocation. A deferred Create records proof of the
+	// capacity refusal and keeps any existing node reservation for retry.
+	Release(current Allocation, capacityDeferred bool) (Allocation, error)
 	// SetCompute commits the compute phase and advances its revision.
 	SetCompute(current Allocation, change ComputeChange) (Allocation, error)
 	// RecordObservation records the diagnostic for current's compute

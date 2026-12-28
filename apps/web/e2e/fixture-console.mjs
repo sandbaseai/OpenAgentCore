@@ -61,6 +61,7 @@ function installation() {
         setting("OAC_HARNESSES", ["claude_sdk", "codex"], ["claude_sdk", "codex", "mcode"], ["core"]),
         setting("OAC_DEFAULT_HARNESS", "codex", "codex", ["core"]),
         setting("OAC_WRITE_AUDIT_RETENTION", "2160h", "2160h", ["core"]),
+        setting("OAC_SANDBOX_CAPACITY_RETRY", "2m", "2m", ["core"]),
         setting("OAC_OAUTH_TRUSTED_ORIGINS", [], [], ["core"]),
         secret("OAC_HISTORY_SETTINGS_FILE", ["core"]),
       ],

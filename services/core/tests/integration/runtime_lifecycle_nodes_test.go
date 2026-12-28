@@ -239,3 +239,51 @@ func TestRuntimeLifecycleNodelessLane(t *testing.T) {
 		t.Fatal("invalid cursor accepted")
 	}
 }
+
+func TestNodeCapacityRetryKeepsPlacementUntilExhaustion(t *testing.T) {
+	s, w, d := managerFixture(t, 2, 2)
+	owner := lifecycleTestAllocation(t, s, w, d, d.NodeID)
+	ctx := t.Context()
+	operations := deploymentExecution(t, w)
+	key := deployment.AllocationKey{TenantID: owner.TenantID, EnvironmentID: owner.EnvironmentID}
+	released, err := operations.DeferAbsentCreation(ctx, owner)
+	if err != nil || released.State != "released" || !released.CreateSettled {
+		t.Fatal("capacity refusal must settle its allocation", err)
+	}
+	rows, err := deploymentStore(w).UnallocatedEnvironments(ctx, d.NodeID, "")
+	if err != nil || len(rows) != 1 || rows[0].ID != owner.EnvironmentID {
+		t.Fatal("creation retry lost its node reservation", err)
+	}
+	next, err := operations.ReserveAllocation(ctx, key, d.InstallationID, runtimedevice.HashCredential(uuid.NewString()))
+	if err != nil || next.ID == owner.ID || next.DeviceID == owner.DeviceID || next.NodeID != d.NodeID {
+		t.Fatal("expected a new allocation on the original node", err)
+	}
+	if _, err := operations.ReleaseCapacityRefusedCreation(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	var reserved bool
+	if err := w.pool.QueryRow(ctx, "SELECT released_at IS NULL FROM runtime_placements WHERE environment_id=$1", owner.EnvironmentID).Scan(&reserved); err != nil || reserved {
+		t.Fatal("exhausted retry kept a node reservation", err)
+	}
+}
+
+func TestNodeCapacityExpiryRechecksDeferredOwner(t *testing.T) {
+	s, w, d := managerFixture(t, 2, 2)
+	owner := lifecycleTestAllocation(t, s, w, d, d.NodeID)
+	ctx := t.Context()
+	operations := deploymentExecution(t, w)
+	expected := placement.Reserved{NodeID: d.NodeID, Generation: owner.DeploymentGeneration}
+	released, err := operations.DeferAbsentCreation(ctx, owner)
+	if err != nil || !released.CapacityDeferred() {
+		t.Fatal("missing durable deferral", err)
+	}
+	for _, id := range []string{"", uuid.NewString(), owner.ID} {
+		if released, err := operations.SettleFailedPlacement(ctx, owner.Key(), expected, id); err != nil || released != (id == owner.ID) {
+			t.Fatal(err)
+		}
+		var reserved bool
+		if err := w.pool.QueryRow(ctx, "SELECT released_at IS NULL FROM runtime_placements WHERE environment_id=$1", owner.EnvironmentID).Scan(&reserved); err != nil || reserved != (id != owner.ID) {
+			t.Fatal("reservation changed outside the matching retry deadline", err)
+		}
+	}
+}

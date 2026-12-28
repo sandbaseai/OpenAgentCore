@@ -39,6 +39,8 @@ func fixture(t *testing.T) (*Provider, *fakeCaller, sandbox.Reference) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each test has its own E2B API cooldown.
+	provider.gate = &upstreamGate{}
 	return provider, caller, sandbox.Reference{TenantID: uuid.NewString(), EnvironmentID: uuid.NewString(), AllocationID: uuid.NewString()}
 }
 func bounded(t *testing.T) context.Context {
