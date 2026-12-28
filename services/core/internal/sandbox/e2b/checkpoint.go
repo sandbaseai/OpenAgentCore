@@ -155,8 +155,10 @@ func (p *Provider) KillCompute(ctx context.Context, r sandbox.Reference, c sandb
 	if !ok || !p.validCompute(r, c) {
 		return sandbox.ErrInvalid
 	}
-	_, err := p.exchange(ctx, Request{Version: ProtocolVersion, Operation: "kill_compute", Config: p.config, Reference: r, Compute: &c, Deadline: deadline})
-	return err
+	return p.retryRefused(ctx, "kill_compute", r, func() error {
+		_, err := p.exchange(ctx, Request{Version: ProtocolVersion, Operation: "kill_compute", Config: p.config, Reference: r, Compute: &c, Deadline: deadline})
+		return err
+	})
 }
 
 func (p *Provider) DeleteSnapshot(ctx context.Context, r sandbox.Reference, s sandbox.SnapshotIdentity) error {
@@ -164,8 +166,10 @@ func (p *Provider) DeleteSnapshot(ctx context.Context, r sandbox.Reference, s sa
 	if !ok || !validReference(r) || !p.validSnapshot(r, s) {
 		return sandbox.ErrInvalid
 	}
-	_, err := p.exchange(ctx, Request{Version: ProtocolVersion, Operation: "delete_snapshot", Config: p.config, Reference: r, Snapshot: &s, Deadline: deadline})
-	return err
+	return p.retryRefused(ctx, "delete_snapshot", r, func() error {
+		_, err := p.exchange(ctx, Request{Version: ProtocolVersion, Operation: "delete_snapshot", Config: p.config, Reference: r, Snapshot: &s, Deadline: deadline})
+		return err
+	})
 }
 
 func (p *Provider) RunCommandCompute(ctx context.Context, r sandbox.Reference, c sandbox.Compute, command sandbox.Command) (sandbox.CommandResult, error) {

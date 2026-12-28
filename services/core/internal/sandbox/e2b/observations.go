@@ -45,7 +45,8 @@ func (p *Provider) Observe(ctx context.Context, target runtimeobs.Target) (runti
 	if err := ctx.Err(); err != nil {
 		return runtimeobs.Sample{}, err
 	}
-	out, err := p.caller.Call(ctx, Request{Version: ProtocolVersion, Operation: "observe", Config: p.config, Reference: reference, Deadline: deadline})
+	// Observation is best effort: it never waits behind an E2B API cooldown.
+	out, err := p.gatedCall(ctx, Request{Version: ProtocolVersion, Operation: "observe", Config: p.config, Reference: reference, Deadline: deadline}, false)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return runtimeobs.Sample{}, ctxErr
 	}

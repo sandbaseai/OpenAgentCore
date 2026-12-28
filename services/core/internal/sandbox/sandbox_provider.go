@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/providercontract"
 	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/runtimeobs"
@@ -51,7 +52,19 @@ var (
 	// restored. It repeats for the same operation and is never returned once
 	// native restoration was dispatched.
 	ErrCheckpointUnusable = errors.New("sandbox checkpoint cannot be restored")
+	// ErrCapacity is a Create outcome: the provider definitely refused the
+	// allocation because of a rate limit or exhausted capacity. It always comes
+	// with settled absence (State absent, CreateSettled), so nothing exists for
+	// the Reference and a later Create under a fresh Reference may succeed.
+	ErrCapacity = errors.New("sandbox provider capacity unavailable; retry later")
 )
+
+// CapacityError is ErrCapacity with the provider's earliest useful retry time;
+// a zero RetryAfter means the provider named none.
+type CapacityError struct{ RetryAfter time.Duration }
+
+func (e *CapacityError) Error() string        { return ErrCapacity.Error() }
+func (e *CapacityError) Is(target error) bool { return target == ErrCapacity }
 
 // Reference must be persisted by the caller before Create. AllocationID is a fresh
 // UUID for one attempt, not the Environment ID. Serialize lifecycle operations for

@@ -63,6 +63,9 @@ type Dispatcher struct {
 	// TurnAutoRetries is how many times a Turn that failed on a recoverable model
 	// or tool error is retried automatically. Zero disables retries.
 	TurnAutoRetries int
+	// SandboxCapacityRetry is how long an Environment retries a Create its
+	// Provider refuses for capacity. Zero uses DefaultSandboxCapacityRetry.
+	SandboxCapacityRetry time.Duration
 }
 
 // Credentials opens the bearer token of a Session's frozen MCP credential

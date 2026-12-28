@@ -580,6 +580,42 @@ func TestCleanupRevokesSettlesTheSessionThenReleases(t *testing.T) {
 	}
 }
 
+// A deferred capacity refusal revokes and releases the allocation without
+// touching the live Session; its pending input waits for a fresh allocation.
+func TestDeferredCreationLeavesTheSessionWaiting(t *testing.T) {
+	owner := Allocation{ID: uuid.NewString(), DeviceID: uuid.NewString(), EnvironmentID: uuid.NewString(), TenantID: uuid.NewString(), ProviderKey: uuid.NewString(), State: "running"}
+	var calls []string
+	change := func(name string, apply func(*Allocation)) func(Allocation) (Allocation, error) {
+		return func(current Allocation) (Allocation, error) {
+			calls = append(calls, name)
+			apply(&current)
+			return current, nil
+		}
+	}
+	// Session-facing methods left nil fail the test when called.
+	tx := &fakeCleanupTx{
+		fakeAllocationTx: &fakeAllocationTx{t: t,
+			loadAllocation: func() (Allocation, error) { calls = append(calls, "LoadAllocation"); return owner, nil },
+			settleCreation: change("SettleCreation", func(a *Allocation) { a.CreateSettled = true }),
+			release:        change("Release", func(a *Allocation) { a.State = "released" }),
+		},
+		revokeDevice:   func(Allocation) error { calls = append(calls, "RevokeDevice"); return nil },
+		requestCleanup: change("RequestCleanup", func(a *Allocation) { a.State = "cleanup_pending" }),
+	}
+	storage := &fakeExecutionStorage{t: t, withAllocationCleanup: func(_ context.Context, _ AllocationKey, apply func(AllocationCleanupTx) error) error {
+		return apply(tx)
+	}}
+	operations, err := NewExecutionOperations(newService(t, &fakeStorage{t: t}, &fakeReader{t: t}, testPublicURL), storage, builtin.Registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := operations.DeferAbsentCreation(t.Context(), owner)
+	want := []string{"LoadAllocation", "RevokeDevice", "LoadAllocation", "RequestCleanup", "SettleCreation", "Release"}
+	if err != nil || result.State != "released" || !result.CreateSettled || !slices.Equal(calls, want) {
+		t.Fatal("deferred creation", result.State, calls, err)
+	}
+}
+
 func TestExpiredQualifiedFilesystemCleanupPreservesSessionWork(t *testing.T) {
 	owner := Allocation{ID: uuid.NewString(), DeviceID: uuid.NewString(), EnvironmentID: uuid.NewString(), TenantID: uuid.NewString(), ProviderKey: uuid.NewString(), State: "running", Expired: true, CreateSettled: true}
 	for _, deleted := range []bool{false, true} {

@@ -60,6 +60,14 @@ Inspection accepts an omitted `SandboxInfo.sandbox_domain`, as allowed by the pi
 
 Kill destroys every matching sandbox, confirms that none remains and only then records a settled tombstone; it returns `State=absent` with `CreateSettled`. A settled rejected Create with no sandbox IDs proves absence without a cloud request, so GetInfo and Kill still succeed when the key is invalid. Ordinary missing compute has no such proof.
 
+## Rate limits and capacity
+
+An E2B API response with status 429 or 503 is the error code `rate_limited`. The helper observes control-plane responses through the pinned SDK's transport and returns the refusal as `Upstream`: the HTTP status, the API's error code when it is a short identifier, and `Retry-After` in seconds, at most 3600. It never carries the message, URL or credential. Every other API refusal also reports its status, and Core logs the status and code of each refusal with the operation and allocation.
+
+A refused Create records a settled `rejected` receipt and returns the creation-absence receipt, so Core receives `ErrCapacity` with the `Retry-After` and [retries under a fresh allocation](../../../../docs/sandbox-provider.md#operation-outcomes-and-retries). Any other refused operation keeps its unknown outcome.
+
+One cooldown per E2B API origin holds back every Provider in the Core process after a refusal. It lasts 2, 5, 10, 20 and then 30 seconds with ±20% jitter, or a longer `Retry-After`. When it ends one probe runs alone, and only an API answer reopens the origin. A Create during the cooldown returns `ErrCapacity` without a helper call, an observation is skipped, and other operations wait within their deadline. `kill`, `kill_compute` and `delete_snapshot` repeat a refused call up to four times; one still refused keeps the allocation's cleanup intent, and reconciliation retries it so a sandbox does not keep holding quota.
+
 ## Observations
 
 `observe` reads the allocation's sandbox ID from its receipt without taking the allocation lock. It then runs one `GET /sandboxes/metrics` request for that sandbox and one listing of running sandboxes with the allocation's labels concurrently, within the caller's deadline; the listing stops once the sandbox has appeared. Only a sandbox that the listing confirms for exactly that allocation is reported, with the listing's start time. A malformed metrics point is unavailable. Observation never connects to, renews or changes a sandbox and writes no receipt. [Runtime observability](../../../../contracts/agents-api/runtime-observability.md) owns the field mapping.

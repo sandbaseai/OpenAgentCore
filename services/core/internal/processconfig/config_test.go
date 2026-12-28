@@ -127,6 +127,18 @@ func TestExecutionConcurrencyAndAuditRetention(t *testing.T) {
 		t.Setenv("OAC_WRITE_AUDIT_RETENTION", value)
 		rejects(t, "OAC_WRITE_AUDIT_RETENTION", "")
 	}
+	t.Setenv("OAC_WRITE_AUDIT_RETENTION", "")
+	if c, err := Load(); err != nil || c.SandboxCapacityRetry != 2*time.Minute {
+		t.Fatal(c.SandboxCapacityRetry, err)
+	}
+	t.Setenv("OAC_SANDBOX_CAPACITY_RETRY", "90s")
+	if c, err := Load(); err != nil || c.SandboxCapacityRetry != 90*time.Second {
+		t.Fatal(c.SandboxCapacityRetry, err)
+	}
+	for _, value := range []string{"0", "5s", "5m", "2"} {
+		t.Setenv("OAC_SANDBOX_CAPACITY_RETRY", value)
+		rejects(t, "OAC_SANDBOX_CAPACITY_RETRY", "")
+	}
 }
 
 func TestHarnessesDefaultToEveryQualifiedHarness(t *testing.T) {

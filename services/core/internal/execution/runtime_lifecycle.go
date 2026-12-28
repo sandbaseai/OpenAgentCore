@@ -74,6 +74,10 @@ type runtimeLifecycle struct {
 	hintDestination func(string)
 	placementWake   chan<- struct{}
 	scheduleWake    chan<- struct{}
+	// capacityRetry is Dispatcher.SandboxCapacityRetry; deferred holds the
+	// capacity-refused Environments and is used only under gate.
+	capacityRetry time.Duration
+	deferred      map[string]capacityDeferral
 }
 
 func newRuntimeManager(owner Owner, deployments *deployment.Service, deploymentReader deployment.Reader, sessionReader sessions.Reader, registry *runtimegateway.Registry, config *RuntimeProvider) (*runtimeManager, error) {
@@ -217,6 +221,9 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 	}
 	if providerKey != r.config.InstallationID {
 		return deployment.Allocation{}, sandbox.ErrInvalid
+	}
+	if wait := r.capacityWait(environment, time.Now()); wait > 0 {
+		return deployment.Allocation{}, &sandbox.CapacityError{RetryAfter: wait}
 	}
 
 	if r.nodeID != "" {
@@ -363,7 +370,12 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 }
 
 func (r *runtimeLifecycle) settleProvision(ctx context.Context, owner deployment.Allocation, info sandbox.Info, err error) (deployment.Allocation, error) {
-	if info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent" {
+	absent := info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent"
+	if absent && errors.Is(err, sandbox.ErrCapacity) {
+		return r.settleCapacity(ctx, owner, err)
+	}
+	delete(r.deferred, owner.EnvironmentID)
+	if absent {
 		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		released, releaseErr := r.deployment.ReleaseAbsentCreation(record, owner)
 		cancel()

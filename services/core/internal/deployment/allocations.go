@@ -166,6 +166,21 @@ func (e *ExecutionOperations) ReleaseAbsentCreation(ctx context.Context, owner A
 	return e.cleanup(ctx, owner, creationAbsent)
 }
 
+// DeferAbsentCreation consumes provider proof that a capacity-refused Create
+// owns no resources: it revokes the device and releases the allocation in one
+// commit, leaving the Environment and its pending input for a later Create
+// under a fresh allocation.
+func (e *ExecutionOperations) DeferAbsentCreation(ctx context.Context, owner Allocation) (Allocation, error) {
+	return e.cleanup(ctx, owner, creationDeferred)
+}
+
+// ReleaseCapacityRefusedCreation is ReleaseAbsentCreation for a Create still
+// refused for capacity when its retry window ends: the Environment fails with
+// sessions.CapacityFailureReason.
+func (e *ExecutionOperations) ReleaseCapacityRefusedCreation(ctx context.Context, owner Allocation) (Allocation, error) {
+	return e.cleanup(ctx, owner, creationCapacity)
+}
+
 // ReleaseLostCompute consumes the owning node's confirmed cleanup of the
 // owner's settled running incarnation after it observed that incarnation
 // absent, stopped or crashed. It revokes the device and releases the allocation in one commit
@@ -203,6 +218,8 @@ type cleanupEvidence int
 const (
 	cleanupRequested cleanupEvidence = iota
 	creationAbsent
+	creationDeferred
+	creationCapacity
 	computeLost
 	idleRelease
 	startDeadline
@@ -248,6 +265,8 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 		}
 		if revoked.Ended {
 			err = sessions.CancelWork(ctx, tx)
+		} else if evidence == creationDeferred && !revoked.Expired {
+			// The Environment and its pending input wait for a fresh allocation.
 		} else {
 			retain := false
 			if revoked.Expired || lost {
@@ -267,7 +286,11 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 			// A standalone Environment fails only at the start deadline; its other
 			// cleanups end it in RequestCleanup.
 			if !retain && (revoked.AttachedSessionID != "" || evidence == startDeadline) {
-				err = sessions.TerminateEnvironment(ctx, tx, revoked.Expired, sessions.ProvisioningFailureReason, sessions.ProvisioningFailure{Category: sessions.ProvisioningComputeReleased}.Detail())
+				reason := sessions.ProvisioningFailureReason
+				if evidence == creationCapacity {
+					reason = sessions.CapacityFailureReason
+				}
+				err = sessions.TerminateEnvironment(ctx, tx, revoked.Expired, reason, sessions.ProvisioningFailure{Category: sessions.ProvisioningComputeReleased}.Detail())
 			}
 		}
 		if err != nil {
