@@ -246,10 +246,17 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 				}
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer cancel()
-				releaseErr := r.deployment.ReleaseFailedPlacement(cleanup, key, expected)
+				// A lapsed demand can revive before the lock. No Create was
+				// attempted, so a new wake must keep its final opportunity.
+				lapsed := errors.Is(resultErr, deployment.ErrPlacementDemandLapsed)
+				expiredID := r.expiredCapacityID(cleanup, key, resultErr)
+				released, releaseErr := r.deployment.SettleFailedPlacement(cleanup, key, expected, expiredID)
 				// Input that arrived since the check was skipped as reserved; rescan now, not at the next tick.
-				if releaseErr == nil && errors.Is(resultErr, deployment.ErrPlacementDemandLapsed) {
-					r.freedSlot()
+				if releaseErr == nil && released {
+					delete(r.deferred, environment)
+					if lapsed || expiredID != "" {
+						r.freedSlot()
+					}
 				}
 				resultErr = errors.Join(resultErr, releaseErr)
 			}()
@@ -371,8 +378,8 @@ func (r *runtimeLifecycle) reserveProvision(ctx context.Context, tenant, environ
 
 func (r *runtimeLifecycle) settleProvision(ctx context.Context, owner deployment.Allocation, info sandbox.Info, err error) (deployment.Allocation, error) {
 	absent := info.Reference == runtimeReference(owner) && info.CreateSettled && info.State == "absent"
-	if absent && errors.Is(err, sandbox.ErrCapacity) {
-		return r.settleCapacity(ctx, owner, err)
+	if errors.Is(err, sandbox.ErrCapacity) {
+		return r.settleCapacity(ctx, owner, info, err)
 	}
 	delete(r.deferred, owner.EnvironmentID)
 	if absent {

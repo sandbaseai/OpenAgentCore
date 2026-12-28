@@ -355,3 +355,85 @@ func TestOtherRefusalsAreNotReportedAsLapsedDemand(t *testing.T) {
 		})
 	}
 }
+
+// A refused first Create is still preparing, even if its setup is already
+// complete. A retained workspace only waits while an input or wake is live.
+func TestDeferredPlacementRechecksDemand(t *testing.T) {
+	for _, mode := range []string{"first", "retained", "revived"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			changes, _ := f.execution(t)
+			installation, view := f.initialize(t, changes, sandbox.Selection{Provider: "microsandbox", DeploymentSpec: testSpecification("microsandbox")})
+			node := f.enroll(t, view, deployment.Capacity{MaxActive: 1, MaxRetained: 2})
+			f.connect(t, node.NodeID)
+			key := hostedEnvironment(t, f.pool)
+			reserved, err := changes.EnsurePlacement(ctx, key, installation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "first" {
+				config := uuid.NewString()
+				if _, err := f.pool.Exec(ctx, `INSERT INTO workspace_fs_configurations(id,adapter,parameters) VALUES($1,'fixture','{}')`, config); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.pool.Exec(ctx, `INSERT INTO environment_workspaces(object_id,environment_id,configuration_id,state,attachment) VALUES($1,$2,$3,'ready','{}')`, uuid.NewString(), key.EnvironmentID, config); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				owner, err := changes.ReserveAllocation(ctx, key, installation, credentialHash())
+				if err != nil {
+					t.Fatal(err)
+				}
+				releaseRetainedFixture(t, f, changes, owner)
+				reserved, err = changes.EnsurePlacement(ctx, key, installation)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			input := uuid.NewString()
+			if _, err := f.pool.Exec(ctx, `INSERT INTO environment_input_reservations(id,session_id,idempotency_key,batch,is_initial,settings,created_at,deadline) SELECT $1,id,$2,'[{}]',$3,'{}',clock_timestamp(),clock_timestamp()+interval '1 minute' FROM sessions WHERE environment_id=$4`, input, uuid.NewString(), mode == "first", key.EnvironmentID); err != nil {
+				t.Fatal(err)
+			}
+			owner, err := changes.ReserveAllocation(ctx, key, installation, credentialHash())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := changes.DeferAbsentCreation(ctx, owner); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.pool.Exec(ctx, `UPDATE environment_input_reservations SET deadline=clock_timestamp() WHERE id=$1`, input); err != nil {
+				t.Fatal(err)
+			}
+			if lapsed, err := f.adapter.PlacementDemandLapsed(ctx, key); err != nil || lapsed != (mode != "first") {
+				t.Fatal("lapsed", lapsed, err)
+			}
+			expiredID := ""
+			switch mode {
+			case "retained":
+				expiredID = owner.ID
+			case "revived":
+				if err := f.service.TouchActivity(ctx, key.TenantID, key.EnvironmentID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			released, err := changes.SettleFailedPlacement(ctx, key, reserved, expiredID)
+			if err != nil || released != (mode == "retained") {
+				t.Fatal("unexpected release", released, err)
+			}
+			target, err := f.adapter.LifecyclePlacement(ctx, key)
+			if err != nil || target.PlacementReleased != released {
+				t.Fatal("placement", target, err)
+			}
+			var status string
+			if err := f.pool.QueryRow(ctx, `SELECT status FROM environments WHERE id=$1`, key.EnvironmentID).Scan(&status); err != nil || status == "failed" || status == "expired" {
+				t.Fatal(status, err)
+			}
+			if !released {
+				if _, err := changes.ReserveAllocation(ctx, key, installation, credentialHash()); err != nil {
+					t.Fatal("retry lost reservation", err)
+				}
+			}
+		})
+	}
+}

@@ -161,3 +161,37 @@ func TestPreparationFramesSurviveStrictFrame(t *testing.T) {
 		}
 	}
 }
+
+func TestCapacityFrameRejectsAmbiguousAbsence(t *testing.T) {
+	ref := reference()
+	out := response{ID: uuid.NewString(), ConnectionID: uuid.NewString(), ErrorCode: "capacity:1",
+		Info: &sandbox.Info{Reference: ref, State: "absent", CreateSettled: true}}
+	raw, err := json.Marshal(frame{Version: ProtocolVersion, Type: "response", Response: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeFrame(raw); err != nil {
+		t.Fatal("valid refusal rejected", err)
+	}
+	good := string(raw)
+	for name, bad := range map[string]string{
+		"duplicate provider":   strings.Replace(good, `"ProviderID":""`, `"ProviderID":"live","ProviderID":""`, 1),
+		"state alias":          strings.Replace(good, `"State":"absent"`, `"state":"running","State":"absent"`, 1),
+		"duplicate allocation": strings.Replace(good, `"AllocationID":`, `"AllocationID":"foreign","AllocationID":`, 1),
+		"null bootstrap":       strings.Replace(good, `"BootstrapComplete":false`, `"BootstrapComplete":null`, 1),
+		"missing provider":     strings.Replace(good, `"ProviderID":"",`, "", 1),
+		"settled alias":        strings.Replace(good, `"CreateSettled":`, `"createsettled":`, 1),
+		"extra result":         strings.Replace(good, `"info":`, `"restored":false,"info":`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if bad == good {
+				t.Fatal("fixture unchanged")
+			}
+			for _, code := range []string{"capacity:1", `\u0063apacity`} {
+				if _, err := decodeFrame([]byte(strings.Replace(bad, "capacity:1", code, 1))); err == nil {
+					t.Fatal("ambiguous capacity receipt accepted")
+				}
+			}
+		})
+	}
+}

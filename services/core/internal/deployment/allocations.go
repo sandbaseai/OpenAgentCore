@@ -146,7 +146,7 @@ func (e *ExecutionOperations) ReleaseAllocation(ctx context.Context, owner Alloc
 		if current.State == "released" {
 			return current, nil
 		}
-		return tx.Release(current)
+		return tx.Release(current, false)
 	})
 }
 
@@ -164,6 +164,16 @@ func (e *ExecutionOperations) RequestCleanup(ctx context.Context, owner Allocati
 // allocation in one commit.
 func (e *ExecutionOperations) ReleaseAbsentCreation(ctx context.Context, owner Allocation) (Allocation, error) {
 	return e.cleanup(ctx, owner, creationAbsent)
+}
+
+// CapacityDeferred identifies a released Create that never ran. The marker
+// belongs only to the released receipt, never to a new compute generation.
+func (a Allocation) CapacityDeferred() bool {
+	if a.State != "released" || !a.CreateSettled || a.ComputePhase != "disabled" || a.ComputeRevision != 0 {
+		return false
+	}
+	var state map[string]bool
+	return json.Unmarshal(a.ComputeState, &state) == nil && len(state) == 1 && state["capacity_deferred"]
 }
 
 // DeferAbsentCreation consumes provider proof that a capacity-refused Create
@@ -265,6 +275,9 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 			result = current
 			return nil
 		}
+		if evidence == creationDeferred && (current.State != "creating" || current.CreateSettled || current.ComputePhase != "disabled" || current.ComputeRevision != 0) {
+			return ErrAllocationConflict
+		}
 		if err := tx.RevokeDevice(current); err != nil {
 			return err
 		}
@@ -294,9 +307,9 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 			if !retain && evidence == computeLost && revoked.AttachedSessionID != "" || retain && evidence == computeAbsent {
 				return ErrAllocationConflict
 			}
-			// A standalone Environment fails only at the start deadline; its other
-			// cleanups end it in RequestCleanup.
-			if !retain && (revoked.AttachedSessionID != "" || evidence == startDeadline) {
+			// A standalone Environment fails on startup timeout or capacity
+			// exhaustion. Other cleanups end it in RequestCleanup.
+			if !retain && (revoked.AttachedSessionID != "" || evidence == startDeadline || evidence == creationCapacity) {
 				reason := sessions.ProvisioningFailureReason
 				if evidence == creationCapacity {
 					reason = sessions.CapacityFailureReason
@@ -318,7 +331,17 @@ func (e *ExecutionOperations) cleanup(ctx context.Context, owner Allocation, evi
 		if err != nil {
 			return err
 		}
-		result, err = tx.Release(settled)
+		// The node's pending scan needs the original reservation to find
+		// this Environment again. Releasing it would also lose its backoff.
+		capacityDeferred := false
+		if evidence == creationDeferred && !revoked.Ended && !revoked.Expired {
+			environment, err := tx.LoadEnvironment(ctx)
+			if err != nil {
+				return err
+			}
+			capacityDeferred = environment.Status != "failed" && environment.Status != "expired"
+		}
+		result, err = tx.Release(settled, capacityDeferred)
 		return err
 	})
 	if err != nil {

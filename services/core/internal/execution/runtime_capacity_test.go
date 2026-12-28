@@ -1,8 +1,13 @@
 package execution
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/deployment"
+	"github.com/MiniMax-AI/OpenAgentCore/services/core/internal/sandbox"
 )
 
 func TestCapacityBackoffHonorsRetryAfterAndEndsWithTheWindow(t *testing.T) {
@@ -47,5 +52,48 @@ func TestCapacityWindowIsConfigurableAndEntriesExpire(t *testing.T) {
 	// starting a new one.
 	if _, retry := r.recordCapacity("b", 0, now.Add(time.Hour)); retry {
 		t.Fatal("a late retry restarted its window")
+	}
+}
+
+func TestOfflineNodeDeferredPlacementExpiresOnlyForRefusedOwner(t *testing.T) {
+	owner := deployment.Allocation{ID: "refused", State: "released", ComputePhase: "disabled", CreateSettled: true, ComputeState: []byte(`{"capacity_deferred":true}`)}
+	r := &runtimeLifecycle{reader: &strictDeploymentReader{t: t, environmentAllocation: func(context.Context, deployment.AllocationKey) (deployment.Allocation, error) { return owner, nil }}}
+	key := deployment.AllocationKey{EnvironmentID: "env"}
+	if r.expiredCapacityID(t.Context(), key, sandbox.ErrComputeUnconfirmed) != "" {
+		t.Fatal("restart did not grant a fresh retry window")
+	}
+	r.deferred[key.EnvironmentID] = capacityDeferral{first: time.Now().Add(-2 * r.capacityWindow())}
+	if r.expiredCapacityID(t.Context(), key, sandbox.ErrComputeUnconfirmed) != owner.ID {
+		t.Fatal("offline node kept a deferred reservation past its deadline")
+	}
+	if r.expiredCapacityID(t.Context(), key, deployment.ErrPlacementDemandLapsed) != "" {
+		t.Fatal("lapsed input consumed the final attempt before demand was rechecked")
+	}
+	owner.ComputeState = []byte(`{}`)
+	if r.expiredCapacityID(t.Context(), key, sandbox.ErrComputeUnconfirmed) != "" {
+		t.Fatal("a normal release cannot authorize capacity failure")
+	}
+}
+
+func TestContradictoryCapacityEvidenceRetainsOwner(t *testing.T) {
+	owner := deployment.Allocation{ID: "allocation", TenantID: "tenant", EnvironmentID: "environment", State: "creating"}
+	absent := sandbox.Info{Reference: runtimeReference(owner), State: "absent", CreateSettled: true}
+	for _, test := range []struct {
+		info sandbox.Info
+		err  error
+	}{
+		{sandbox.Info{Reference: absent.Reference, State: "absent", CreateSettled: true, ProviderID: "live"}, sandbox.ErrCapacity},
+		{sandbox.Info{Reference: absent.Reference, State: "absent", CreateSettled: true, BootstrapComplete: true}, sandbox.ErrCapacity},
+		{sandbox.Info{Reference: absent.Reference, State: "absent"}, sandbox.ErrCapacity},
+		{sandbox.Info{State: "absent", CreateSettled: true}, sandbox.ErrCapacity},
+		{absent, &sandbox.CapacityError{RetryAfter: -1}},
+		{absent, (*sandbox.CapacityError)(nil)},
+		{absent, errors.Join(sandbox.ErrCapacity, sandbox.ErrExists)},
+	} {
+		r := &runtimeLifecycle{}
+		got, err := r.settleCapacity(t.Context(), owner, test.info, test.err)
+		if got.ID != owner.ID || got.CreateSettled || !errors.Is(err, sandbox.ErrComputeUnconfirmed) || len(r.deferred) != 0 {
+			t.Fatal("ambiguous outcome must remain observable", got, err)
+		}
 	}
 }

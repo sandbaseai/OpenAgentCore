@@ -1,7 +1,7 @@
 ---
 title: "沙箱提供商协议"
 source: docs/sandbox-provider.md
-source_hash: 3179198bbaa79a7d5df26f339aba46860678dd5bc3f5cda5043f2e74ff958098
+source_hash: fe0f78922e41541f31efba414c89eaba56b90f554ff516ac9088b4eccf6d576a
 ---
 
 沙箱提供商协议连接 Core 与为 Core 管理的（`openai_hosted`）Environment 提供计算资源的 adapter，并由该 adapter 运行启动 Runtime daemon 的有界引导流程。本页面向 adapter 作者：说明提供商必须实现什么，以及可以依赖 Core 做什么。microsandbox、E2B 和 OpenSandbox 实现了该协议。
@@ -111,7 +111,9 @@ Microsandbox 在返回创建不存在回执前永久关闭初始 Create 准入�
 
 `ErrInvalid`、`ErrOwnership`、`ErrExists`、`ErrNotFound`、`ErrComputeUnconfirmed`、`ErrCommandUnconfirmed`、仅用于 `Create` 的 `ErrCapacity`，以及仅用于 `Resume` 的 `ErrCheckpointUnusable` 保持其定义含义。未分类原生或 transport error 表示未知，不授权重试 mutation。Core 不将提供商 diagnostics 读作生命周期事实，也不暴露原生错误文本或凭据；node transport 将错误映射为固定 code，直接 SDK 细节保持私有。
 
-`ErrCapacity` 表示提供商因限流或容量耗尽明确拒绝了该分配，并且总是附带创建缺席回执。`sandbox.CapacityError` 可携带提供商的 `RetryAfter`。Core 在 [`OAC_SANDBOX_CAPACITY_RETRY`](../configuration.md#settings) 时长内以新的分配重试该 Environment，间隔依次为 2、5、10、20 秒，之后每次 30 秒，带 ±20% 抖动；`RetryAfter` 更长时以其为准。期间待处理输入继续等待。窗口结束后 Environment 以原因 `Failed to provision environment: sandbox capacity is unavailable; retry later` 失败，之后新建 Session 可能成功。重试计划保存在进程内存中，Core 重启会开始新的窗口。
+`ErrCapacity` 表示提供商因限流或容量耗尽明确拒绝了该分配，并且总是附带创建缺席回执。`sandbox.CapacityError` 可携带提供商的 `RetryAfter`。Core 在 [`OAC_SANDBOX_CAPACITY_RETRY`](../configuration.md#settings) 时长内以新的分配重试该 Environment，间隔依次为 2、5、10、20 秒，之后每次 30 秒，带 ±20% 抖动；`RetryAfter` 更长时以其为准。期间待处理输入继续等待。窗口结束后 Environment 以原因 `Failed to provision environment: sandbox capacity is unavailable; retry later` 失败，之后新建 Session 可能成功。重试计划保存在进程内存中，Core 重启会开始新的窗口。 在节点模式下，推迟创建的环境在退避期间保留原节点的预留名额。每次重试都在该节点上使用新的分配，由同一个生命周期管理器执行重试时间限制。最终失败时释放预留名额。
+
+从未连接且明确因容量被拒的分配在释放时记录延期标记，并保留显式唤醒请求。恢复环境时，Core 跳过连续且证据完整的延期记录，使用紧邻的上一台设备复核当前会话和就绪工作区的恢复资格。已连接或声明过能力的设备不能跳过。
 
 Checkpoint 支持增加 `Compute` generation、name、ID 和 `SnapshotIdentity`；原样持久化 operation ID 与提供商 snapshot provenance。suspend 或 resume 的 `ObserveOnly` 仅观察上次尝试，不启动另一 capture 或 restore。`ResumeCompute` 仅解冻保留源，不冷启动已停止源。`RenewCompute` 从不复活已停止的 compute；运行中 allocation 的 Runtime 保持连接时，Core 调用它而不是 `GetCompute`，因为 `Renew` 只寻址初始 incarnation。清理针对精确 compute incarnation 和 snapshot，不针对当前同名实例。只有所属节点已验证精确 incarnation 不再存在时，`GetCompute` 才返回 `ErrNotFound`；同名但 native ID 不同的实例为 `ErrOwnership`，节点或提供商不可达属于未知结果。`ComputeState.Status` 为 `stopped` 或 `crashed` 表示 adapter 已验证该精确 incarnation 的进程不再存在；其记录或磁盘可保留到 `KillCompute` 将其移除。`paused`、没有 Runtime 连接的 `running` 和未知状态均不证明进程已终止。声明 checkpoint 支持前阅读 [`runtime_compute.go`](https://github.com/MiniMax-AI/OpenAgentCore/blob/main/services/core/internal/execution/runtime_compute.go) 及其失败测试。
 

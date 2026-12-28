@@ -147,14 +147,23 @@ func (e *ExecutionOperations) eligibleNodes(d placement.Deployment, nodes []plac
 // ReleaseFailedPlacement yields a failed preparation attempt without touching
 // filesystem identity or an allocation that already owns compute.
 func (e *ExecutionOperations) ReleaseFailedPlacement(ctx context.Context, key AllocationKey, expected placement.Reserved) error {
+	_, err := e.SettleFailedPlacement(ctx, key, expected, "")
+	return err
+}
+
+// SettleFailedPlacement reports whether it released the reservation. A
+// lapsed wake yields its slot without failing the retained Environment.
+// Only the exact deferred allocation may exhaust its capacity window.
+func (e *ExecutionOperations) SettleFailedPlacement(ctx context.Context, key AllocationKey, expected placement.Reserved, expiredID string) (bool, error) {
 	key, err := key.parse()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if expected.NodeID == "" || expected.Generation == 0 {
-		return sandbox.ErrInvalid
+		return false, sandbox.ErrInvalid
 	}
-	return e.storage.WithReservation(ctx, key, func(_ sessions.LockedSession, tx ReservationTx) error {
+	released := false
+	err = e.storage.WithReservation(ctx, key, func(_ sessions.LockedSession, tx ReservationTx) error {
 		if _, err := tx.LockDeployment(); err != nil {
 			return err
 		}
@@ -172,6 +181,32 @@ func (e *ExecutionOperations) ReleaseFailedPlacement(ctx context.Context, key Al
 		if reserved.Released || reserved.NodeID != expected.NodeID || reserved.Generation != expected.Generation {
 			return nil
 		}
+		// A transient preparation failure must not orphan a deferred
+		// Create. Without a reservation, the placement scan sees a released
+		// allocation with no initialized workspace and cannot retry it.
+		if found && existing.CapacityDeferred() && !existing.Ended && !existing.Expired &&
+			existing.NodeID == reserved.NodeID && existing.DeploymentGeneration == reserved.Generation {
+			environment, err := tx.LoadEnvironment(ctx)
+			if err != nil {
+				return err
+			}
+			if environment.Status != "failed" && environment.Status != "expired" {
+				lapsed, err := tx.LoadPlacementDemandLapsed()
+				if err != nil {
+					return err
+				}
+				if !lapsed {
+					if expiredID == "" || existing.ID != expiredID {
+						return nil
+					}
+					if err := sessions.FailEnvironment(ctx, tx, environment, sessions.CapacityFailureReason, nil); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		released = true
 		return tx.ReleaseFailedPlacement(expected)
 	})
+	return released && err == nil, err
 }

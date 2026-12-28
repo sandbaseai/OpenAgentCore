@@ -173,6 +173,14 @@ func (w *Worker) waitRuntimeAwake(ctx context.Context, environment sessions.Envi
 				return ErrExecutionUnavailable
 			}
 			if owner.State == "released" {
+				// A refused first Create has no history to retain. Placement owns
+				// its retry; file operations only wait for initial setup.
+				if current.Status == "pending" && current.Initialization == "pending" && owner.ComputePhase == "disabled" && owner.CreateSettled {
+					if current.AttachedSessionID != environment.AttachedSessionID {
+						return sessions.ErrNotFound
+					}
+					return w.waitEnvironmentInitialization(ctx, environment)
+				}
 				qualified, err := w.dispatcher.DeploymentReader.RetainedNativeHistory(ctx, key)
 				if err != nil {
 					return err
@@ -248,6 +256,9 @@ func (w *Worker) waitEnvironmentInitialization(ctx context.Context, environment 
 		}
 		if current.AttachedSessionID != environment.AttachedSessionID {
 			return sessions.ErrNotFound
+		}
+		if current.Status == "failed" || current.Status == "expired" {
+			return ErrExecutionUnavailable
 		}
 		switch current.Initialization {
 		case "complete":
